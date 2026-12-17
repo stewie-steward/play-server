@@ -1,0 +1,45 @@
+# Docker Swarm stack for play-server.
+#   docker stack deploy -c stack.example.yml play
+# Games are listed in the "play_games" config (see games.default.json). To change the list:
+#   docker config create play_games_v2 games.json   (then point "source" below at the new name and redeploy)
+# or simply mount a file with a bind volume (see the commented volume line) and send SIGHUP:
+#   docker kill -s HUP $(docker ps -q -f name=play_server)
+version: "3.8"
+
+services:
+  server:
+    image: ghcr.io/stewie-steward/play-server:latest
+    environment:
+      PORT: "8080"
+      TRUST_PROXY: "1"            # behind your reverse proxy: use X-Forwarded-For / -Host
+      # ALLOWED_ORIGINS: "https://play.example.com"   # only if the proxy does not pass the Host header
+      # REFRESH_HOURS: "6"        # re-fetch the game repos every N hours (0 = only at start)
+      # GITHUB_TOKEN: "..."       # only needed for private game repos
+    configs:
+      - source: games
+        target: /config/games.json
+    volumes:
+      - play_data:/data           # cached game copies (last good version) and the identity secret
+    deploy:
+      replicas: 1                 # rooms live in memory: exactly one replica
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+      # labels for your proxy go here, e.g. Traefik:
+      #   - traefik.enable=true
+      #   - traefik.http.routers.play.rule=Host(`play.example.com`)
+      #   - traefik.http.routers.play.tls=true
+      #   - traefik.http.services.play.loadbalancer.server.port=8080
+    networks: [proxy]             # the network your reverse proxy is on
+
+configs:
+  games:
+    file: ./games.json            # copy games.default.json to games.json and edit
+
+volumes:
+  play_data:
+
+networks:
+  proxy:
+    external: true

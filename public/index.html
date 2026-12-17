@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#10151c">
+<title>Play Hub</title>
+<style>
+  :root{--bg:#10151c;--card:#19212c;--line:#2a3544;--fg:#e8edf3;--dim:#8b99ab;--acc:#3b82f6;--ok:#22c55e;--bad:#ef4444}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+  main{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 14px calc(30px + env(safe-area-inset-bottom))}
+  h1{font-size:22px;margin:0 0 12px} h2{font-size:15px;margin:18px 0 8px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .grow{flex:1;min-width:0}
+  input,select,button{font:inherit;color:var(--fg);background:#0e131a;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+  input{min-width:0}
+  button{background:var(--acc);border-color:transparent;color:#fff;cursor:pointer}
+  button.sec{background:#243040;color:var(--fg)} button.bad{background:#7f1d1d}
+  button:disabled{opacity:.45}
+  .dim{color:var(--dim)} .small{font-size:13px}
+  .code{font:700 34px/1 ui-monospace,monospace;letter-spacing:.18em}
+  .pid{color:var(--dim);font-size:12px;margin-left:4px}
+  .pill{display:inline-block;padding:1px 8px;border-radius:99px;background:#243040;font-size:12px;margin-left:6px}
+  .ok{color:var(--ok)} .off{opacity:.5}
+  #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#7f1d1d;color:#fff;padding:10px 16px;border-radius:10px;display:none;max-width:90%}
+  #qr{background:#fff;padding:10px;border-radius:10px;display:inline-block;margin-top:8px}
+  #qr img{display:block;width:180px;height:180px}
+  .member{display:flex;gap:8px;align-items:center;padding:3px 0}
+  a{color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Play Hub</h1>
+  <div class="card row">
+    <label class="dim small" for="name">Name</label>
+    <input id="name" class="grow" maxlength="12" autocomplete="off" placeholder="Your name">
+    <span id="me" class="pid"></span>
+  </div>
+  <div id="banner"></div>
+  <div id="view"><div class="dim">Connecting...</div></div>
+</main>
+<div id="toast"></div>
+<script src="/mp.v1.js"></script>
+<script src="/vendor/qrcode.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var mp = new MP.Client();
+  var showQr = false, joinWanted = MP.joinCode();
+  if (joinWanted) { try { history.replaceState(null, '', '/'); } catch (e) {} }
+
+  function toast(t) { var el = $('toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(function () { el.style.display = 'none'; }, 3500); }
+  function game(id) { return mp.games.filter(function (g) { return g.id === id; })[0]; }
+  function player(pid) { return (mp.room.players || []).filter(function (p) { return p.pid === pid; })[0] || { name: '?', short: '' }; }
+  function nameHtml(p) { return esc(p.name) + '<span class="pid">#' + esc(p.short) + '</span>'; }
+  function myGroup() { var gs = mp.room.groups || []; for (var i = 0; i < gs.length; i++) for (var j = 0; j < gs[i].members.length; j++) if (gs[i].members[j].pid === mp.pid) return gs[i]; return null; }
+  function gameOptions(sel) { return mp.games.map(function (g) { return '<option value="' + esc(g.id) + '"' + (g.id === sel ? ' selected' : '') + '>' + esc(g.name) + ' (' + (g.players.min === g.players.max ? g.players.min : g.players.min + '-' + g.players.max) + ')</option>'; }).join(''); }
+
+  var nameEl = $('name');
+  nameEl.addEventListener('change', function () { var v = nameEl.value.trim(); if (v) mp.setName(v); });
+
+  function render() {
+    $('me').textContent = mp.pid ? '#' + mp.short : '';
+    if (document.activeElement !== nameEl) nameEl.value = mp.name || '';
+    var b = '';
+    if (mp.pendingMatch && !(mp.room.groups || []).some(function (g) { return g.state === 'lobby' && g.members.some(function (m) { return m.pid === mp.pid; }); })) {
+      b = '<div class="card row"><div class="grow">A match is running: <b>' + esc((game(mp.pendingMatch.game) || { name: mp.pendingMatch.game }).name) + '</b></div><button id="rejoin">Rejoin</button></div>';
+    }
+    $('banner').innerHTML = b;
+    if ($('rejoin')) $('rejoin').onclick = function () { location.href = mp.pendingMatch.url; };
+    $('view').innerHTML = mp.room.code ? roomView() : startView();
+    bind();
+  }
+
+  function startView() {
+    if (!mp.games.length) return '<div class="card dim">No games are enabled on this server.</div>';
+    return '<h2>Host</h2><div class="card"><div class="row"><select id="hostgame" class="grow">' + gameOptions() + '</select><button id="host">Host a room</button></div>' +
+      '<div class="dim small" style="margin-top:6px">You get a code and an invite link to share.</div></div>' +
+      '<h2>Join</h2><div class="card row"><input id="code" class="grow code" style="font-size:24px;letter-spacing:.2em;text-transform:uppercase" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters"><button id="join">Join</button></div>';
+  }
+
+  function roomView() {
+    var r = mp.room, link = MP.inviteLink(r.code);
+    var h = '<div class="card"><div class="row"><div class="grow"><div class="dim small">Room code</div><div class="code">' + esc(r.code) + '</div></div>' +
+      '<div class="row"><button class="sec" id="copy">Copy link</button>' + (navigator.share ? '<button class="sec" id="share">Share</button>' : '') + '<button class="sec" id="qrbtn">QR</button><button class="bad" id="leave">Leave</button></div></div>' +
+      '<div class="dim small" style="margin-top:6px;word-break:break-all">' + esc(link) + '</div>' + (showQr ? '<div id="qr"></div>' : '') + '</div>';
+    h += '<h2>Players (' + r.players.length + ')</h2><div class="card">' + r.players.map(function (p) {
+      return '<div class="member' + (p.online ? '' : ' off') + '"><span class="grow">' + nameHtml(p) + (p.pid === mp.pid ? '<span class="pill">you</span>' : '') + (p.online ? '' : '<span class="pill">offline</span>') + '</span></div>';
+    }).join('') + '</div>';
+    h += '<h2>Groups</h2>';
+    var mine = myGroup();
+    (r.groups || []).forEach(function (g) { h += groupCard(g, mine); });
+    if (!mine) h += '<div class="card"><div class="row"><select id="newgame" class="grow">' + gameOptions() + '</select><button id="newgroup">New group</button></div></div>';
+    return h;
+  }
+
+  function groupCard(g, mine) {
+    var def = game(g.game) || { name: g.game, players: { min: 1, max: 1 }, teams: false, mode: 'versus' };
+    var isMine = mine && mine.id === g.id, isLeader = g.leader === mp.pid, me = g.members.filter(function (m) { return m.pid === mp.pid; })[0];
+    var playing = g.state === 'playing';
+    var h = '<div class="card" data-gid="' + esc(g.id) + '"><div class="row"><b class="grow">' + esc(def.name) + '</b><span class="dim small">' + g.members.length + '/' + def.players.max + ' (min ' + def.players.min + ')' + (def.teams ? ' | teams' : def.mode === 'coop' ? ' | co-op' : ' | versus') + '</span>' + (playing ? '<span class="pill">playing</span>' : '') + '</div>';
+    g.members.forEach(function (m) {
+      var p = player(m.pid);
+      h += '<div class="member' + (p.online === false ? ' off' : '') + '"><span class="grow">' + nameHtml(p) + (m.pid === g.leader ? '<span class="pill">leader</span>' : '') + '</span>' +
+        (def.teams ? (isMine && m.pid === mp.pid && !playing ? '<select data-team>' + [0, 1, 2, 3].map(function (t) { return '<option value="' + t + '"' + (m.team === t ? ' selected' : '') + '>Team ' + (t + 1) + '</option>'; }).join('') + '</select>' : '<span class="pill">Team ' + (m.team + 1) + '</span>') : '') +
+        '<span class="' + (m.ready ? 'ok' : 'dim') + '">' + (m.ready ? 'ready' : 'not ready') + '</span>' +
+        (isMine && isLeader && m.pid !== mp.pid && !playing ? '<button class="sec" data-kick="' + esc(m.pid) + '">x</button>' : '') + '</div>';
+    });
+    if (g.lastResult && !playing) h += '<div class="dim small">Last match finished.</div>';
+    h += '<div class="row" style="margin-top:8px">';
+    if (!isMine && !playing) h += '<button data-joing>Join group</button>';
+    if (isMine && !playing) {
+      if (isLeader) h += '<select data-game>' + gameOptions(g.game) + '</select><button data-start>Start</button>';
+      else h += '<button data-ready>' + (me && me.ready ? 'Not ready' : 'Ready') + '</button>';
+      h += '<button class="sec" data-leaveg>Leave group</button>';
+    }
+    if (isMine && playing) h += '<button data-goto>Open game</button>';
+    return h + '</div></div>';
+  }
+
+  function bind() {
+    var q = function (s) { return document.querySelector(s); };
+    if ($('host')) $('host').onclick = function () { mp.createRoom($('hostgame').value); };
+    if ($('join')) { $('join').onclick = function () { mp.joinRoom($('code').value); }; $('code').onkeydown = function (e) { if (e.key === 'Enter') mp.joinRoom($('code').value); }; }
+    if ($('leave')) $('leave').onclick = function () { mp.leaveRoom(); };
+    if ($('copy')) $('copy').onclick = function () { var l = MP.inviteLink(mp.room.code); (navigator.clipboard ? navigator.clipboard.writeText(l) : Promise.reject()).then(function () { toast('Link copied'); }, function () { prompt('Invite link', l); }); };
+    if ($('share')) $('share').onclick = function () { navigator.share({ title: 'Play with me', text: 'Join my room ' + mp.room.code, url: MP.inviteLink(mp.room.code) }).catch(function () {}); };
+    if ($('qrbtn')) $('qrbtn').onclick = function () { showQr = !showQr; render(); };
+    if ($('qr')) { var qr = qrcode(0, 'M'); qr.addData(MP.inviteLink(mp.room.code)); qr.make(); $('qr').innerHTML = '<img alt="QR code" src="' + qr.createDataURL(6, 2) + '">'; }
+    if ($('newgroup')) $('newgroup').onclick = function () { mp.createGroup($('newgame').value); };
+    var cards = document.querySelectorAll('[data-gid]');
+    Array.prototype.forEach.call(cards, function (c) {
+      var gid = c.getAttribute('data-gid');
+      var on = function (sel, fn) { var el = c.querySelector(sel); if (el) el.onclick = fn; };
+      on('[data-joing]', function () { mp.joinGroup(gid); });
+      on('[data-leaveg]', function () { mp.leaveGroup(); });
+      on('[data-ready]', function () { var g = mp.room.groups.filter(function (x) { return x.id === gid; })[0]; var m = g.members.filter(function (x) { return x.pid === mp.pid; })[0]; mp.ready(!m.ready); });
+      on('[data-start]', function () { mp.start(); });
+      on('[data-goto]', function () { var g = mp.room.groups.filter(function (x) { return x.id === gid; })[0]; location.href = '/' + g.game + '/?mp=' + g.matchId; });
+      var sg = c.querySelector('[data-game]'); if (sg) sg.onchange = function () { mp.setGame(sg.value); };
+      var st = c.querySelector('[data-team]'); if (st) st.onchange = function () { mp.setTeam(parseInt(st.value, 10)); };
+      Array.prototype.forEach.call(c.querySelectorAll('[data-kick]'), function (k) { k.onclick = function () { mp.kick(k.getAttribute('data-kick')); }; });
+    });
+  }
+
+  mp.on('room', render);
+  mp.on('error', function (e) { toast(e.msg || e.code); });
+  mp.on('kicked', function (m) { toast('You were ' + m.msg); });
+  mp.on('launch', function (m) { location.href = m.url; });
+  mp.on('close', function () { $('banner').innerHTML = '<div class="card dim">Reconnecting...</div>'; });
+  mp.on('reconnected', render);
+  mp.on('replaced', function () { $('view').innerHTML = '<div class="card">This hub is open in another tab. Reload to use it here.</div>'; });
+  mp.connect().then(function () {
+    render();
+    if (joinWanted) { mp.joinRoom(joinWanted); joinWanted = null; }
+  }, function () { $('view').innerHTML = '<div class="card">Cannot reach the server. Reload to try again.</div>'; });
+})();
+</script>
+</body>
+</html>

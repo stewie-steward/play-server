@@ -1,0 +1,43 @@
+{
+  "games": [
+    {
+      "id": "col-strat",
+      "name": "col strat",
+      "description": "Lane-based military strategy, 1 vs 1",
+      "repo": "stewie-steward/col-strat",
+      "ref": "main",
+      "enabled": true,
+      "players": { "min": 2, "max": 2 },
+      "mode": "versus"
+    },
+    {
+      "id": "storm-castle",
+      "name": "Storm Castle",
+      "description": "Defend the castle together",
+      "repo": "stewie-steward/storm-castle",
+      "ref": "main",
+      "enabled": true,
+      "players": { "min": 2, "max": 2 },
+      "mode": "coop"
+    },
+    {
+      "id": "conquering-settlers",
+      "name": "Conquering Settlers",
+      "description": "Build, trade and conquer, 2 to 8 players with teams",
+      "repo": "stewie-steward/conquering-settlers",
+      "ref": "main",
+      "enabled": true,
+      "players": { "min": 2, "max": 8 },
+      "mode": "teams"
+    },
+    {
+      "id": "demo",
+      "name": "Demo (lockstep test)",
+      "description": "Claim cells together, works alone too: tests the connection, no real game",
+      "dir": "public/demo",
+      "enabled": true,
+      "players": { "min": 1, "max": 8 },
+      "mode": "coop"
+    }
+  ]
+}

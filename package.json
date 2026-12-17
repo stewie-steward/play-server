@@ -1,0 +1,16 @@
+{
+  "name": "play-server",
+  "version": "0.1.0",
+  "description": "Session server, hub and game host for browser games (lockstep relay)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

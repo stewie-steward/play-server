@@ -1,0 +1,535 @@
+import crypto from 'node:crypto';
+import { randomCode, normCode, randomId, randomSeed, sanitizeName, Bucket, log } from './util.js';
+
+export const TURN_MS = 100;
+const ROOM_CAP = 16;
+const GROUPS_PER_ROOM = 8;
+const MAX_ROOMS = 300;
+const OFFLINE_ROOM_MS = 60_000;          // leave the room after this long offline (hub)
+const OFFLINE_MATCH_MS = 10 * 60_000;    // ... but keep the seat this long while a match runs
+const ROOM_IDLE_MS = 2 * 3600_000;
+const MATCH_ENDED_KEEP_MS = 10 * 60_000;
+const MATCH_ABANDONED_MS = 30 * 60_000;
+const MATCH_MAX_MS = 4 * 3600_000;
+const MAX_TEAMS = 8;
+const PID_RE = /^[0-9a-f]{16}$/;
+const TOKEN_RE = /^[0-9a-f]{32}$/;
+
+const send = (ws, obj) => { if (ws && ws.readyState === 1) ws.send(typeof obj === 'string' ? obj : JSON.stringify(obj)); };
+const err = (ws, code, msg, ref) => { send(ws, { type: 'error', code, msg, ref }); return false; };
+
+export class Hub {
+  /** @param {{secret:string, store:{games:any[], isAvailable:(id:string)=>boolean}}} o */
+  constructor({ secret, store }) {
+    this.secret = secret;
+    this.store = store;
+    this.players = new Map();   // pid -> player
+    this.rooms = new Map();     // code -> room
+    this.matches = new Map();   // mid -> match
+    this.ipFails = new Map();   // ip -> Bucket (wrong room codes)
+    this.dirty = new Set();
+    this.shuttingDown = false;
+    this.turnTimer = setInterval(() => this.tick(), TURN_MS);
+    this.sweepTimer = setInterval(() => this.sweep(), 5000);
+    this.turnTimer.unref(); this.sweepTimer.unref();
+  }
+
+  stats() {
+    let online = 0;
+    for (const p of this.players.values()) if (p.ws) online++;
+    return { players: online, rooms: this.rooms.size, matches: this.matches.size };
+  }
+
+  game(id) { return this.store.games.find((g) => g.id === id && g.enabled && this.store.isAvailable(id)); }
+  tokenFor(pid) { return crypto.createHmac('sha256', this.secret).update(pid).digest('hex').slice(0, 32); }
+
+  // ---------- connection lifecycle ----------
+
+  /** First message of every connection. Returns the context or null (connection should be closed). */
+  hello(ws, msg, ip) {
+    let p = null;
+    let issued = false;
+    if (PID_RE.test(msg.pid || '') && TOKEN_RE.test(msg.token || '') && crypto.timingSafeEqual(Buffer.from(msg.token), Buffer.from(this.tokenFor(msg.pid)))) {
+      p = this.players.get(msg.pid);
+      if (!p) { p = this.newPlayer(msg.pid); }
+    } else {
+      p = this.newPlayer(randomId(8));
+      issued = true;
+    }
+    const name = sanitizeName(msg.name);
+    if (name) p.name = name;
+    if (!p.name) p.name = 'Player';
+    if (p.ws && p.ws !== ws) { try { p.ws.close(4000, 'replaced'); } catch {} this.detach(p.ws, true); }
+    p.ws = ws;
+    p.offlineSince = 0;
+    p.lastSeen = Date.now();
+    const ctx = { player: p, ip, bucket: new Bucket(40, 25), matchId: null };
+    ws.ctx = ctx;
+    const room = p.room && this.rooms.get(p.room);
+    const out = { type: 'welcome', pid: p.pid, short: p.short, name: p.name, serverTime: Date.now(), turnMs: TURN_MS, games: this.publicGames() };
+    if (issued) out.token = this.tokenFor(p.pid);
+    out.room = room ? this.snapshot(room) : { type: 'room', code: null };
+    const g = room && this.groupOf(room, p.pid);
+    if (g && g.state === 'playing' && this.matches.has(g.matchId)) out.match = { mid: g.matchId, game: g.game, url: `/${g.game}/?mp=${g.matchId}` };
+    send(ws, out);
+    if (room) this.markDirty(room);
+    return ctx;
+  }
+
+  newPlayer(pid) {
+    const p = { pid, short: pid.slice(0, 4).toUpperCase(), name: '', ws: null, room: null, offlineSince: 0, lastSeen: Date.now() };
+    this.players.set(pid, p);
+    return p;
+  }
+
+  publicGames() {
+    return this.store.games.filter((g) => g.enabled && this.store.isAvailable(g.id)).map((g) => ({
+      id: g.id, name: g.name, description: g.description, players: g.players, mode: g.mode, teams: g.teams, url: `/${g.id}/`,
+    }));
+  }
+
+  /** Socket closed. `replaced`: another connection took over, don't mark offline. */
+  detach(ws, replaced = false) {
+    const ctx = ws.ctx;
+    if (!ctx) return;
+    const p = ctx.player;
+    if (p.ws !== ws) return;
+    p.ws = null;
+    ws.ctx = null;
+    if (ctx.matchId) this.matchPresence(ctx.matchId, p);
+    if (replaced) return;
+    p.offlineSince = Date.now();
+    const room = p.room && this.rooms.get(p.room);
+    if (room) this.markDirty(room);
+  }
+
+  // ---------- message dispatch ----------
+
+  handle(ws, msg) {
+    const ctx = ws.ctx;
+    if (!ctx) return;
+    const p = ctx.player;
+    p.lastSeen = Date.now();
+    if (!ctx.bucket.take()) return err(ws, 'rate_limited', 'too many messages');
+    const t = msg.type;
+    switch (t) {
+      case 'ping': return send(ws, { type: 'pong', t: msg.t, serverTime: Date.now() });
+      case 'name': {
+        const n = sanitizeName(msg.name);
+        if (!n) return err(ws, 'bad_request', 'empty name', t);
+        p.name = n;
+        const room = this.roomOf(p);
+        if (room) this.markDirty(room);
+        return send(ws, { type: 'name', name: n });
+      }
+      case 'room.create': return this.roomCreate(ctx, msg);
+      case 'room.join': return this.roomJoin(ctx, msg);
+      case 'room.leave': return this.leaveRoom(p);
+      case 'group.create': return this.groupCreate(ctx, msg);
+      case 'group.join': return this.groupJoin(ctx, msg);
+      case 'group.leave': return this.groupLeave(p);
+      case 'group.ready': return this.groupMut(ctx, (room, g, m) => { m.ready = !!msg.ready; });
+      case 'group.team': return this.groupMut(ctx, (room, g, m) => {
+        const tm = msg.team | 0;
+        if (!this.gameOf(g)?.teams) return err(ws, 'bad_request', 'game has no teams', t);
+        if (tm < 0 || tm >= MAX_TEAMS) return err(ws, 'bad_request', 'bad team', t);
+        m.team = tm; m.ready = false;
+      });
+      case 'group.game': return this.groupLeader(ctx, (room, g) => {
+        const def = this.game(msg.game);
+        if (!def) return err(ws, 'bad_game', 'game not available', t);
+        if (g.members.length > def.players.max) return err(ws, 'too_many', `${def.name} allows at most ${def.players.max} players`, t);
+        g.game = def.id; g.options = {};
+        for (const m of g.members) m.ready = false;
+      });
+      case 'group.options': return this.groupLeader(ctx, (room, g) => {
+        const o = cleanOptions(msg.options);
+        if (!o) return err(ws, 'bad_request', 'options must be a small flat object', t);
+        g.options = o;
+        for (const m of g.members) m.ready = false;
+      });
+      case 'group.kick': return this.groupLeader(ctx, (room, g) => {
+        const pid = String(msg.pid || '');
+        if (pid === p.pid) return;
+        const k = this.players.get(pid);
+        if (!k || !g.members.some((m) => m.pid === pid)) return;
+        this.removeFromGroup(room, k);
+        if (k.ws) send(k.ws, { type: 'kicked', msg: 'removed from the group' });
+      });
+      case 'group.start': return this.groupStart(ctx);
+      case 'match.join': return this.matchJoin(ctx, msg);
+      case 'match.input': return this.matchInput(ctx, msg);
+      case 'match.hash': return this.matchHash(ctx, msg);
+      case 'match.end': return this.matchEnd(ctx, msg);
+      default: return err(ws, 'bad_request', 'unknown message type', t);
+    }
+  }
+
+  // ---------- rooms ----------
+
+  roomOf(p) { return p.room ? this.rooms.get(p.room) : null; }
+  groupOf(room, pid) { for (const g of room.groups.values()) if (g.members.some((m) => m.pid === pid)) return g; return null; }
+  gameOf(g) { return this.store.games.find((x) => x.id === g.game); }
+
+  roomCreate(ctx, msg) {
+    const p = ctx.player;
+    if (p.room) this.leaveRoom(p);
+    if (this.rooms.size >= MAX_ROOMS) return err(p.ws, 'busy', 'server is full', 'room.create');
+    let code; do { code = randomCode(4); } while (this.rooms.has(code));
+    const room = { code, members: new Set(), groups: new Map(), createdAt: Date.now(), lastActive: Date.now() };
+    this.rooms.set(code, room);
+    this.enterRoom(room, p);
+    log(`room ${code} created`);
+    if (msg.game) {
+      const def = this.game(msg.game);
+      if (def) this.newGroup(room, p, def);
+    }
+    this.markDirty(room);
+  }
+
+  roomJoin(ctx, msg) {
+    const p = ctx.player;
+    const code = normCode(msg.code);
+    let b = this.ipFails.get(ctx.ip);
+    if (!b) { b = new Bucket(8, 1 / 6); this.ipFails.set(ctx.ip, b); }
+    const room = this.rooms.get(code);
+    if (!room) {
+      if (!b.take()) return err(p.ws, 'rate_limited', 'too many wrong codes, wait a moment', 'room.join');
+      return err(p.ws, 'no_room', 'no such room', 'room.join');
+    }
+    if (p.room === code) return this.markDirty(room);
+    if (room.members.size >= ROOM_CAP) return err(p.ws, 'room_full', 'room is full', 'room.join');
+    if (p.room) this.leaveRoom(p);
+    this.enterRoom(room, p);
+    if (msg.game && !room.groups.size) {
+      const def = this.game(msg.game);
+      if (def && room.members.size === 1) this.newGroup(room, p, def);
+    }
+    this.markDirty(room);
+  }
+
+  enterRoom(room, p) { room.members.add(p.pid); p.room = room.code; room.lastActive = Date.now(); }
+
+  leaveRoom(p) {
+    const room = this.roomOf(p);
+    if (!room) { if (p.ws) send(p.ws, { type: 'room', code: null }); return; }
+    this.removeFromGroup(room, p, true);
+    room.members.delete(p.pid);
+    p.room = null;
+    if (p.ws) send(p.ws, { type: 'room', code: null });
+    if (!room.members.size) { this.rooms.delete(room.code); this.dirty.delete(room); log(`room ${room.code} closed`); }
+    else this.markDirty(room);
+  }
+
+  // ---------- groups ----------
+
+  newGroup(room, p, def) {
+    const g = { id: randomId(3), game: def.id, leader: p.pid, state: 'lobby', matchId: null, options: {}, members: [], lastResult: null };
+    g.members.push({ pid: p.pid, ready: true, team: 0 });
+    room.groups.set(g.id, g);
+    return g;
+  }
+
+  groupCreate(ctx, msg) {
+    const p = ctx.player; const room = this.roomOf(p);
+    if (!room) return err(p.ws, 'no_room', 'join a room first', 'group.create');
+    const def = this.game(msg.game);
+    if (!def) return err(p.ws, 'bad_game', 'game not available', 'group.create');
+    if (room.groups.size >= GROUPS_PER_ROOM) return err(p.ws, 'too_many', 'too many groups in this room', 'group.create');
+    const old = this.groupOf(room, p.pid);
+    if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your group is playing', 'group.create'); this.removeFromGroup(room, p); }
+    this.newGroup(room, p, def);
+    this.markDirty(room);
+  }
+
+  groupJoin(ctx, msg) {
+    const p = ctx.player; const room = this.roomOf(p);
+    if (!room) return err(p.ws, 'no_room', 'join a room first', 'group.join');
+    const g = room.groups.get(String(msg.gid || ''));
+    if (!g) return err(p.ws, 'no_group', 'no such group', 'group.join');
+    if (g.members.some((m) => m.pid === p.pid)) return;
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is playing', 'group.join');
+    const def = this.gameOf(g);
+    if (g.members.length >= def.players.max) return err(p.ws, 'group_full', `${def.name} allows at most ${def.players.max} players`, 'group.join');
+    const old = this.groupOf(room, p.pid);
+    if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your group is playing', 'group.join'); this.removeFromGroup(room, p); }
+    g.members.push({ pid: p.pid, ready: false, team: this.defaultTeam(g) });
+    this.markDirty(room);
+  }
+
+  defaultTeam(g) {
+    const counts = new Array(MAX_TEAMS).fill(0);
+    for (const m of g.members) counts[m.team]++;
+    let best = 0;
+    for (let i = 1; i < 2; i++) if (counts[i] < counts[best]) best = i; // default: balance two teams
+    return best;
+  }
+
+  groupLeave(p) {
+    const room = this.roomOf(p);
+    if (!room) return;
+    const g = this.groupOf(room, p.pid);
+    if (g && g.state === 'playing') return err(p.ws, 'in_match', 'your group is playing', 'group.leave');
+    this.removeFromGroup(room, p);
+    this.markDirty(room);
+  }
+
+  removeFromGroup(room, p, force = false) {
+    const g = this.groupOf(room, p.pid);
+    if (!g) return;
+    g.members = g.members.filter((m) => m.pid !== p.pid);
+    if (!g.members.length) {
+      room.groups.delete(g.id);
+    } else if (g.leader === p.pid) {
+      g.leader = g.members[0].pid;
+      g.members[0].ready = true;
+    }
+    this.markDirty(room);
+  }
+
+  groupMut(ctx, fn) {
+    const p = ctx.player; const room = this.roomOf(p);
+    const g = room && this.groupOf(room, p.pid);
+    if (!g) return err(p.ws, 'no_group', 'you are not in a group');
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is playing');
+    const m = g.members.find((x) => x.pid === p.pid);
+    if (fn(room, g, m) !== false) { if (g.leader === p.pid) m.ready = true; this.markDirty(room); }
+  }
+
+  groupLeader(ctx, fn) {
+    const p = ctx.player; const room = this.roomOf(p);
+    const g = room && this.groupOf(room, p.pid);
+    if (!g) return err(p.ws, 'no_group', 'you are not in a group');
+    if (g.leader !== p.pid) return err(p.ws, 'not_leader', 'only the group leader can do that');
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is playing');
+    fn(room, g);
+    this.markDirty(room);
+  }
+
+  groupStart(ctx) {
+    const p = ctx.player; const room = this.roomOf(p);
+    const g = room && this.groupOf(room, p.pid);
+    const ref = 'group.start';
+    if (!g) return err(p.ws, 'no_group', 'you are not in a group', ref);
+    if (g.leader !== p.pid) return err(p.ws, 'not_leader', 'only the group leader can start', ref);
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is already playing', ref);
+    const def = this.game(g.game);
+    if (!def) return err(p.ws, 'bad_game', 'game not available', ref);
+    const n = g.members.length;
+    if (n < def.players.min) return err(p.ws, 'too_few', `${def.name} needs at least ${def.players.min} players`, ref);
+    if (n > def.players.max) return err(p.ws, 'too_many', `${def.name} allows at most ${def.players.max} players`, ref);
+    for (const m of g.members) {
+      const mp = this.players.get(m.pid);
+      if (!mp.ws) return err(p.ws, 'offline', `${mp.name} is offline`, ref);
+      if (!m.ready && m.pid !== g.leader) return err(p.ws, 'not_ready', `${mp.name} is not ready`, ref);
+    }
+    if (def.mode === 'teams' && new Set(g.members.map((m) => m.team)).size < 2) return err(p.ws, 'one_team', 'need at least two teams', ref);
+    const players = g.members.map((m, slot) => {
+      const mp = this.players.get(m.pid);
+      return { slot, pid: m.pid, short: mp.short, name: mp.name, team: def.mode === 'versus' ? slot : def.mode === 'coop' ? 0 : m.team };
+    });
+    const mid = randomId(6);
+    const match = {
+      id: mid, roomCode: room.code, groupId: g.id, game: def.id, seed: randomSeed(), options: { ...g.options }, players,
+      turn: 0, log: {}, pending: [], joined: new Set(), spectators: new Set(), hashes: new Map(), desynced: new Set(),
+      ended: false, result: null, startedAt: Date.now(), endedAt: 0, lastJoined: Date.now(),
+    };
+    this.matches.set(mid, match);
+    g.state = 'playing'; g.matchId = mid; g.lastResult = null;
+    log(`match ${mid} (${def.id}) started in room ${room.code} with ${n} players`);
+    for (const pl of players) send(this.players.get(pl.pid).ws, { type: 'launch', mid, game: def.id, url: `/${def.id}/?mp=${mid}` });
+    this.markDirty(room);
+  }
+
+  // ---------- room snapshots ----------
+
+  markDirty(room) { this.dirty.add(room); if (!this.flushQueued) { this.flushQueued = true; setImmediate(() => this.flush()); } }
+  flush() {
+    this.flushQueued = false;
+    for (const room of this.dirty) {
+      if (!this.rooms.has(room.code)) continue;
+      const s = JSON.stringify(this.snapshot(room));
+      for (const pid of room.members) { const pl = this.players.get(pid); if (pl && pl.ws) send(pl.ws, s); }
+    }
+    this.dirty.clear();
+  }
+
+  snapshot(room) {
+    return {
+      type: 'room', code: room.code,
+      players: [...room.members].map((pid) => { const q = this.players.get(pid); return { pid, short: q.short, name: q.name, online: !!q.ws }; }),
+      groups: [...room.groups.values()].map((g) => ({
+        id: g.id, game: g.game, leader: g.leader, state: g.state, matchId: g.matchId, options: g.options, lastResult: g.lastResult,
+        members: g.members.map((m) => ({ pid: m.pid, ready: m.ready, team: m.team })),
+      })),
+    };
+  }
+
+  // ---------- matches ----------
+
+  matchPlayer(match, pid) { return match.players.find((x) => x.pid === pid); }
+
+  matchJoin(ctx, msg) {
+    const p = ctx.player;
+    const match = this.matches.get(String(msg.mid || ''));
+    if (!match) return err(p.ws, 'no_match', 'match not found (finished or server restarted)', 'match.join');
+    const me = this.matchPlayer(match, p.pid);
+    let slot = -1;
+    if (me) slot = me.slot;
+    else if (msg.spectate && p.room === match.roomCode) slot = -1;
+    else return err(p.ws, 'not_in_match', 'you are not part of this match', 'match.join');
+    if (ctx.matchId && ctx.matchId !== match.id) this.matchLeave(ctx);
+    ctx.matchId = match.id;
+    (me ? match.joined : match.spectators).add(p.pid);
+    match.lastJoined = Date.now();
+    send(p.ws, {
+      type: 'match.state', mid: match.id, game: match.game, seed: match.seed, options: match.options, players: match.players,
+      you: slot, turn: match.turn, log: match.log, turnMs: TURN_MS, ended: match.ended, result: match.result,
+      online: match.players.filter((x) => match.joined.has(x.pid)).map((x) => x.slot),
+    });
+    this.matchPresence(match.id, p);
+  }
+
+  matchLeave(ctx) {
+    const match = this.matches.get(ctx.matchId);
+    ctx.matchId = null;
+    if (match) { match.joined.delete(ctx.player.pid); match.spectators.delete(ctx.player.pid); }
+  }
+
+  matchPresence(mid, p) {
+    const match = this.matches.get(mid);
+    if (!match) return;
+    const me = this.matchPlayer(match, p.pid);
+    const online = !!(p.ws && p.ws.ctx && p.ws.ctx.matchId === mid);
+    if (!online) { match.joined.delete(p.pid); match.spectators.delete(p.pid); }
+    if (me) this.matchBroadcast(match, { type: 'match.presence', slot: me.slot, online });
+  }
+
+  matchBroadcast(match, obj) {
+    const s = JSON.stringify(obj);
+    for (const set of [match.joined, match.spectators]) for (const pid of set) {
+      const pl = this.players.get(pid);
+      if (pl && pl.ws) send(pl.ws, s);
+    }
+  }
+
+  matchInput(ctx, msg) {
+    const match = this.matches.get(ctx.matchId);
+    if (!match) return err(ctx.player.ws, 'no_match', 'join a match first', 'match.input');
+    const me = this.matchPlayer(match, ctx.player.pid);
+    if (!me) return; // spectators cannot act
+    if (match.ended) return;
+    if (msg.d === undefined) return err(ctx.player.ws, 'bad_request', 'input needs d', 'match.input');
+    if (match.pending.length >= 200) return; // flood guard, the per-connection bucket normally hits first
+    match.pending.push([me.slot, msg.d]);
+  }
+
+  matchHash(ctx, msg) {
+    const match = this.matches.get(ctx.matchId);
+    const me = match && this.matchPlayer(match, ctx.player.pid);
+    if (!me) return;
+    const n = msg.n | 0;
+    const h = String(msg.h ?? '').slice(0, 40);
+    if (n < 0 || n >= match.turn || !h) return;
+    let m = match.hashes.get(n);
+    if (!m) { m = new Map(); match.hashes.set(n, m); }
+    m.set(me.slot, h);
+    if (new Set(m.values()).size > 1 && !match.desynced.has(n)) {
+      match.desynced.add(n);
+      const hashes = Object.fromEntries(m);
+      log(`match ${match.id}: DESYNC at turn ${n} ${JSON.stringify(hashes)}`);
+      this.matchBroadcast(match, { type: 'desync', n, hashes });
+    }
+    for (const k of match.hashes.keys()) if (k < match.turn - 400) match.hashes.delete(k);
+  }
+
+  matchEnd(ctx, msg) {
+    const match = this.matches.get(ctx.matchId);
+    const me = match && this.matchPlayer(match, ctx.player.pid);
+    if (!me || match.ended) return;
+    const result = msg.result === undefined ? null : msg.result;
+    if (JSON.stringify(result ?? null).length > 1000) return err(ctx.player.ws, 'bad_request', 'result too large', 'match.end');
+    this.finishMatch(match, result, me.slot);
+  }
+
+  finishMatch(match, result, by) {
+    match.ended = true; match.result = result; match.endedAt = Date.now();
+    this.matchBroadcast(match, { type: 'match.ended', result, by, turn: match.turn });
+    const room = this.rooms.get(match.roomCode);
+    const g = room && room.groups.get(match.groupId);
+    if (g && g.matchId === match.id) {
+      g.state = 'lobby'; g.matchId = null; g.lastResult = { game: match.game, result, players: match.players.map((x) => ({ pid: x.pid, name: x.name, team: x.team })) };
+      for (const m of g.members) m.ready = m.pid === g.leader;
+      this.markDirty(room);
+    }
+    log(`match ${match.id} ended`);
+  }
+
+  tick() {
+    for (const match of this.matches.values()) {
+      if (match.ended) continue;
+      if (!match.joined.size && !match.spectators.size) continue; // clock only runs while somebody watches
+      const n = match.turn++;
+      const inputs = match.pending; match.pending = [];
+      if (inputs.length) match.log[n] = inputs;
+      this.matchBroadcast(match, { type: 'turn', n, i: inputs });
+    }
+  }
+
+  sweep() {
+    const now = Date.now();
+    for (const p of this.players.values()) {
+      if (p.ws) continue;
+      const room = this.roomOf(p);
+      if (room) {
+        const g = this.groupOf(room, p.pid);
+        const limit = g && g.state === 'playing' ? OFFLINE_MATCH_MS : OFFLINE_ROOM_MS;
+        if (now - p.offlineSince > limit) this.leaveRoom(p);
+      } else if (now - p.offlineSince > 3600_000) this.players.delete(p.pid);
+    }
+    for (const room of this.rooms.values()) {
+      if (now - room.lastActive > ROOM_IDLE_MS && ![...room.members].some((pid) => this.players.get(pid)?.ws)) {
+        for (const pid of [...room.members]) { const q = this.players.get(pid); if (q) this.leaveRoom(q); }
+      } else if ([...room.members].some((pid) => this.players.get(pid)?.ws)) room.lastActive = now;
+    }
+    for (const match of [...this.matches.values()]) {
+      const idle = !match.joined.size && !match.spectators.size;
+      if (match.ended ? now - match.endedAt > MATCH_ENDED_KEEP_MS && idle
+        : now - match.startedAt > MATCH_MAX_MS || (idle && now - match.lastJoined > MATCH_ABANDONED_MS)) {
+        if (!match.ended) this.finishMatch(match, { abandoned: true }, -1);
+        this.matches.delete(match.id);
+      }
+    }
+    for (const [ip, b] of this.ipFails) if (now - b.t > 600_000) this.ipFails.delete(ip);
+  }
+
+  /** Room existence check for invite pages. */
+  roomInfo(code) {
+    const room = this.rooms.get(normCode(code));
+    if (!room) return null;
+    const g = [...room.groups.values()][0];
+    return { code: room.code, players: room.members.size, game: g ? g.game : null };
+  }
+
+  shutdown() {
+    this.shuttingDown = true;
+    clearInterval(this.turnTimer); clearInterval(this.sweepTimer);
+    for (const p of this.players.values()) if (p.ws) { send(p.ws, { type: 'server.shutdown', reconnectMs: 3000 }); try { p.ws.close(1012, 'restart'); } catch {} }
+  }
+}
+
+function cleanOptions(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const keys = Object.keys(o);
+  if (keys.length > 16) return null;
+  const out = {};
+  for (const k of keys) {
+    if (!/^[\w.-]{1,32}$/.test(k)) return null;
+    const v = o[k];
+    if (typeof v === 'string') { if (v.length > 64) return null; out[k] = v; }
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+    else return null;
+  }
+  return out;
+}

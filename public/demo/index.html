@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Demo - lockstep test</title>
+<style>
+  html,body{margin:0;height:100%;background:#10151c;color:#e8edf3;font:16px system-ui,sans-serif;overflow:hidden;touch-action:manipulation}
+  #top{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:calc(8px + env(safe-area-inset-top)) 12px 8px}
+  #scores span{margin-right:12px;font-weight:600}
+  canvas{display:block;margin:0 auto;touch-action:none}
+  #msg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:#000a;text-align:center;padding:20px}
+  button{font:inherit;padding:10px 18px;border-radius:10px;border:0;background:#3b82f6;color:#fff}
+  #net{font-size:12px;opacity:.7}
+</style>
+</head>
+<body>
+<div id="top"><div id="scores"></div><div id="net">connecting...</div></div>
+<canvas id="c"></canvas>
+<div id="msg"><div id="msgtxt"></div><button id="back">Back to hub</button></div>
+<script src="/mp.v1.js"></script>
+<script type="module">
+import { Sim, W, H, END_TURN } from './sim.js';
+const COLORS = ['#ef4444', '#3b82f6', '#22c55e', '#eab308', '#a855f7', '#06b6d4', '#f97316', '#ec4899'];
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const $ = (id) => document.getElementById(id);
+let sim = null, st = null, size = 300;
+const mp = new MP.Client();
+$('back').onclick = () => mp.backToHub();
+function showMsg(t) { $('msgtxt').textContent = t; $('msg').style.display = t ? 'flex' : 'none'; }
+function resize() { size = Math.floor(Math.min(innerWidth - 16, innerHeight - 70)); cv.width = cv.height = size; }
+addEventListener('resize', resize); resize();
+function draw() {
+  if (!sim) return;
+  const c = size / W;
+  ctx.fillStyle = '#10151c'; ctx.fillRect(0, 0, size, size);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, o = sim.owner[i];
+    ctx.fillStyle = o >= 0 ? COLORS[o] : '#1b2430';
+    ctx.fillRect(x * c + 1, y * c + 1, c - 2, c - 2);
+    if (sim.gold[i]) { ctx.fillStyle = '#fde047'; ctx.beginPath(); ctx.arc(x * c + c / 2, y * c + c / 2, c * 0.22, 0, 7); ctx.fill(); }
+  }
+  const teams = [...new Set(st.players.map((p) => p.team))];
+  $('scores').innerHTML = teams.map((t) => `<span style="color:${COLORS[t]}">T${t + 1}: ${sim.score[t]}</span>`).join('');
+  const left = Math.max(0, END_TURN - drv.turnsRun);
+  $('net').textContent = `${mp.rtt} ms | ${Math.ceil(left / 10)} s left | you: ${st.players[st.you] ? st.players[st.you].name : 'spectator'}`;
+}
+cv.addEventListener('pointerdown', (e) => {
+  if (!sim || !st || st.you < 0 || drv.ended) return;
+  const r = cv.getBoundingClientRect(), c = size / W;
+  mp.input({ x: Math.floor((e.clientX - r.left) / c), y: Math.floor((e.clientY - r.top) / c) });
+});
+let drv = null, last = performance.now();
+function frame(now) {
+  const dt = Math.min(now - last, 1000); last = now;
+  if (drv) {
+    drv.pump(dt);
+    if (drv.turnsRun >= END_TURN && !drv.ended) { mp.end({ score: sim.score }); }
+    if (drv.ended) {
+      const r = drv.ended.result || {}, s = r.score || sim.score;
+      const best = s.indexOf(Math.max(...s));
+      showMsg(r.abandoned ? 'Match abandoned' : `Finished. Team ${best + 1} wins (${s.slice(0, 4).join(' : ')})`);
+    }
+    if (drv.desync) showMsg('Desync detected at turn ' + drv.desync.n);
+    draw();
+  }
+  requestAnimationFrame(frame);
+}
+(async () => {
+  const mid = MP.launchId();
+  if (!mid) { showMsg('Open this game from the hub'); return; }
+  try {
+    await mp.connect();
+    drv = mp.driver({
+      ticksPerTurn: 3,
+      init(s) { st = s; sim = new Sim(s.seed, s.players); },
+      applyInput(slot, d) { sim.act(slot, d); },
+      tick() { sim.step(); },
+      hash() { return sim.hash(); },
+      hashEvery: 20,
+    });
+    await mp.joinMatch(mid);
+    mp.on('reconnected', () => {});
+    requestAnimationFrame(frame);
+  } catch (e) { showMsg(String(e.message || e)); }
+})();
+</script>
+</body>
+</html>
