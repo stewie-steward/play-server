@@ -12,6 +12,9 @@ await get('/');
 await get('/mp.v1.js');
 await get('/demo/');
 await get('/demo/sim.js');
+await get('/spike/');
+const sp = await (await get('/api/spike/col-strat')).json();
+if (!sp.checkpoints || sp.checkpoints.length < 10) fail('spike reference run');
 
 const ws = new WebSocket(base.replace(/^http/, 'ws') + '/ws');
 const welcome = await new Promise((res, rej) => {

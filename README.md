@@ -102,6 +102,10 @@ Rules for the sim: seeded RNG only, no wall-clock, no `Math.pow/hypot/sin/cos` i
 Client to server: `hello`, `name`, `room.create|join|leave`, `group.create|join|leave|ready|team|game|options|kick|start`, `match.join|input|hash|end`, `ping`.
 Server to client: `welcome`, `room` (full snapshot, sent on every change), `launch`, `match.state`, `turn` (every 100 ms while somebody is connected), `match.presence`, `match.ended`, `desync`, `error`, `kicked`, `server.shutdown`, `pong`.
 
+## Device check
+
+`/spike/` runs a scripted, seeded game on each game's own simulation in the browser and compares the checkpoints with a reference run in node on the server (`/api/spike/<id>`). Open it once on every kind of device (iPhone Safari, Android Chrome, desktop) before trusting lockstep across them.
+
 ## Limits and safety
 
 Message cap 4 KB, per-connection rate limit, wrong room codes rate limited per address, 16 players per room, 8 groups per room, 300 rooms, idle rooms removed after 2 hours, offline players leave a room after 1 minute (10 minutes during a running match). Static files are served from a whitelist of file types; dotfiles and path traversal are refused. Clients are trusted: this is a relay for friends, not an anti-cheat system.

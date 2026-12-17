@@ -8,6 +8,7 @@ import { loadGames } from './config.js';
 import { GameStore } from './games.js';
 import { Hub } from './hub.js';
 import { serveFile, notFound } from './static.js';
+import { spawn } from 'node:child_process';
 import { intEnv, log } from './util.js';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,6 +48,22 @@ export async function start(o = {}) {
   const hub = new Hub({ secret, store });
 
   const publicDir = path.join(APP_DIR, 'public');
+  // determinism spike: the reference run happens in a child process (a few seconds of CPU, must not stall live matches)
+  const spikeCache = new Map();
+  const spike = (id) => {
+    const root = store.rootOf(id);
+    if (!root || !fs.existsSync(path.join(root, 'sim.js')) || !['col-strat', 'storm-castle', 'conquering-settlers'].includes(id)) return Promise.resolve(null);
+    const key = id + ':' + (store.status[id]?.fetchedAt || 0);
+    if (!spikeCache.has(key)) {
+      spikeCache.set(key, new Promise((resolve, reject) => {
+        const cp = spawn(process.execPath, [path.join(APP_DIR, 'src', 'spike-node.js'), path.join(root, 'sim.js'), id], { stdio: ['ignore', 'pipe', 'inherit'] });
+        let out = '';
+        cp.stdout.on('data', (d) => { out += d; });
+        cp.on('close', (c) => { if (c !== 0) { spikeCache.delete(key); return reject(new Error('spike failed')); } resolve(JSON.parse(out)); });
+      }));
+    }
+    return spikeCache.get(key);
+  };
   const clientIp = (req) => {
     if (trustProxy) { const x = req.headers['x-forwarded-for']; if (x) return String(x).split(',')[0].trim(); }
     return req.socket.remoteAddress || '?';
@@ -64,12 +81,17 @@ export async function start(o = {}) {
     let url;
     try { url = new URL(req.url, 'http://x'); } catch { return notFound(res); }
     const pathname = url.pathname;
+    if (pathname === '/spike') { res.writeHead(301, { location: '/spike/' }); return res.end(); }
     if (pathname === '/health') return json(res, 200, { ok: true, version: VERSION, uptime: Math.round(process.uptime()), ...hub.stats() });
     if (pathname === '/api/games') {
       return json(res, 200, {
         games: hub.publicGames(),
         status: Object.fromEntries(store.games.filter((g) => g.enabled).map((g) => [g.id, { ok: !!store.status[g.id]?.ok, stale: !!store.status[g.id]?.stale, fetchedAt: store.status[g.id]?.fetchedAt || null }])),
       });
+    }
+    if (pathname.startsWith('/api/spike/')) {
+      spike(decodeURIComponent(pathname.slice(11))).then((r) => json(res, r ? 200 : 404, r || { error: 'no_spike' }), (e) => json(res, 500, { error: String(e.message) }));
+      return;
     }
     if (pathname.startsWith('/api/room/')) {
       const info = hub.roomInfo(decodeURIComponent(pathname.slice(10)));

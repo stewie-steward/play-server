@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Determinism check</title>
+<style>
+  body{margin:0;padding:16px;background:#10151c;color:#e8edf3;font:16px/1.4 system-ui,sans-serif}
+  .row{background:#19212c;border:1px solid #2a3544;border-radius:10px;padding:10px 12px;margin:8px 0}
+  .ok{color:#22c55e}.bad{color:#ef4444}.dim{color:#8b99ab;font-size:13px}
+  button{font:inherit;padding:10px 18px;border-radius:10px;border:0;background:#3b82f6;color:#fff}
+  code{font-size:12px;word-break:break-all}
+</style>
+</head>
+<body>
+<h2>Determinism check</h2>
+<p class="dim">Runs a scripted, seeded game on each game's own simulation in this browser and compares the checkpoints with a run on the server (node). All lines must say MATCH before lockstep multiplayer is safe across devices.</p>
+<button id="go">Run check</button>
+<div id="out"></div>
+<div class="dim" id="ua"></div>
+<script src="run.js"></script>
+<script>
+(function () {
+  var out = document.getElementById('out');
+  document.getElementById('ua').textContent = navigator.userAgent;
+  var IDS = ['col-strat', 'storm-castle', 'conquering-settlers'];
+  function loadSim(id) {
+    return new Promise(function (res, rej) {
+      window.Sim = undefined;
+      var s = document.createElement('script'); s.src = '/' + id + '/sim.js?' + Date.now();
+      s.onload = function () { var S = window.Sim; window.Sim = undefined; S ? res(S) : rej(new Error('no Sim')); };
+      s.onerror = function () { rej(new Error('cannot load sim.js')); };
+      document.head.appendChild(s);
+    });
+  }
+  function row(id) { var d = document.createElement('div'); d.className = 'row'; d.innerHTML = '<b>' + id + '</b> <span class="st dim">waiting...</span><div class="dim det"></div>'; out.appendChild(d); return d; }
+  async function check(id) {
+    var d = row(id), st = d.querySelector('.st'), det = d.querySelector('.det');
+    try {
+      st.textContent = 'loading...';
+      var ref = await (await fetch('/api/spike/' + id)).json();
+      var S = await loadSim(id);
+      st.textContent = 'running...';
+      await new Promise(function (r) { setTimeout(r, 30); });
+      var t0 = Date.now(), mine = SpikeRun.run(id, S), ms = Date.now() - t0, bad = -1;
+      for (var i = 0; i < ref.checkpoints.length; i++) if (String(mine[i][1]) !== String(ref.checkpoints[i][1]) || mine[i][0] !== ref.checkpoints[i][0]) { bad = i; break; }
+      if (mine.length !== ref.checkpoints.length) bad = Math.min(mine.length, ref.checkpoints.length);
+      if (bad < 0) { st.className = 'st ok'; st.textContent = 'MATCH'; det.textContent = mine.length + ' checkpoints, ' + ms + ' ms here, ' + ref.ms + ' ms on server'; }
+      else { st.className = 'st bad'; st.textContent = 'MISMATCH'; det.innerHTML = 'first difference at checkpoint ' + (bad + 1) + ' (tick ' + (ref.checkpoints[bad] || [])[0] + '): here <code>' + (mine[bad] || [])[1] + '</code> server <code>' + (ref.checkpoints[bad] || [])[1] + '</code>'; }
+      return bad < 0;
+    } catch (e) { st.className = 'st bad'; st.textContent = 'ERROR'; det.textContent = String(e.message || e); return false; }
+  }
+  document.getElementById('go').onclick = async function () {
+    out.innerHTML = ''; this.disabled = true;
+    var all = true;
+    for (var i = 0; i < IDS.length; i++) all = (await check(IDS[i])) && all;
+    var d = document.createElement('div'); d.className = 'row'; d.innerHTML = all ? '<b class="ok">All games deterministic on this device.</b>' : '<b class="bad">Not deterministic here: report the lines above.</b>'; out.appendChild(d);
+    this.disabled = false;
+  };
+})();
+</script>
+</body>
+</html>
