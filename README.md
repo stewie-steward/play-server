@@ -25,7 +25,7 @@ Without a config file the bundled `games.default.json` is used. Games are fetche
   "games": [
     {
       "id": "col-strat",
-      "name": "col strat",
+      "name": "Col Strat",
       "description": "Lane-based military strategy, 1 vs 1",
       "repo": "stewie-steward/col-strat",
       "ref": "main",
