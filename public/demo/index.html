@@ -24,7 +24,7 @@ import { Sim, W, H, END_TURN } from './sim.js';
 const COLORS = ['#ef4444', '#3b82f6', '#22c55e', '#eab308', '#a855f7', '#06b6d4', '#f97316', '#ec4899'];
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const $ = (id) => document.getElementById(id);
-let sim = null, st = null, size = 300;
+let sim = null, st = null, size = 300, started = false;
 const mp = new MP.Client();
 $('back').onclick = () => mp.backToHub();
 function showMsg(t) { $('msgtxt').textContent = t; $('msg').style.display = t ? 'flex' : 'none'; }
@@ -46,7 +46,7 @@ function draw() {
   $('net').textContent = `${mp.rtt} ms | ${Math.ceil(left / 10)} s left | you: ${st.players[st.you] ? st.players[st.you].name : 'spectator'}`;
 }
 cv.addEventListener('pointerdown', (e) => {
-  if (!sim || !st || st.you < 0 || drv.ended) return;
+  if (!sim || !st || st.you < 0 || drv.ended || !started) return;
   const r = cv.getBoundingClientRect(), c = size / W;
   mp.input({ x: Math.floor((e.clientX - r.left) / c), y: Math.floor((e.clientY - r.top) / c) });
 });
@@ -61,6 +61,7 @@ function frame(now) {
       const best = s.indexOf(Math.max(...s));
       showMsg(r.abandoned ? 'Match abandoned' : `Finished. Team ${best + 1} wins (${s.slice(0, 4).join(' : ')})`);
     }
+    if (!started && !drv.ended) showMsg('Waiting for the other players...'); else if ($('msgtxt').textContent.startsWith('Waiting')) showMsg('');
     if (drv.desync) showMsg('Desync detected at turn ' + drv.desync.n);
     draw();
   }
@@ -73,14 +74,14 @@ function frame(now) {
     await mp.connect();
     drv = mp.driver({
       ticksPerTurn: 3,
-      init(s) { st = s; sim = new Sim(s.seed, s.players); },
+      init(s) { st = s; started = !!s.started; sim = new Sim(s.seed, s.players); },
       applyInput(slot, d) { sim.act(slot, d); },
       tick() { sim.step(); },
       hash() { return sim.hash(); },
       hashEvery: 20,
     });
     await mp.joinMatch(mid);
-    mp.on('reconnected', () => {});
+    mp.on('match.start', () => { started = true; });
     requestAnimationFrame(frame);
   } catch (e) { showMsg(String(e.message || e)); }
 })();

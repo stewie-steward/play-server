@@ -99,6 +99,8 @@
     return h;
   }
 
+  function teamIdx(def) { var a = [], n = Math.min(def.players.max, 8); for (var i = 0; i < n; i++) a.push(i); return a; }
+
   function groupCard(g, mine) {
     var def = game(g.game) || { name: g.game, players: { min: 1, max: 1 }, teams: false, mode: 'versus' };
     var isMine = mine && mine.id === g.id, isLeader = g.leader === mp.pid, me = g.members.filter(function (m) { return m.pid === mp.pid; })[0];
@@ -107,7 +109,7 @@
     g.members.forEach(function (m) {
       var p = player(m.pid);
       h += '<div class="member' + (p.online === false ? ' off' : '') + '"><span class="grow">' + nameHtml(p) + (m.pid === g.leader ? '<span class="pill">leader</span>' : '') + '</span>' +
-        (def.teams ? (isMine && m.pid === mp.pid && !playing ? '<select data-team>' + [0, 1, 2, 3].map(function (t) { return '<option value="' + t + '"' + (m.team === t ? ' selected' : '') + '>Team ' + (t + 1) + '</option>'; }).join('') + '</select>' : '<span class="pill">Team ' + (m.team + 1) + '</span>') : '') +
+        (def.teams ? (isMine && m.pid === mp.pid && !playing ? '<select data-team>' + teamIdx(def).map(function (t) { return '<option value="' + t + '"' + (m.team === t ? ' selected' : '') + '>Team ' + (t + 1) + '</option>'; }).join('') + '</select>' : '<span class="pill">Team ' + (m.team + 1) + '</span>') : '') +
         '<span class="' + (m.ready ? 'ok' : 'dim') + '">' + (m.ready ? 'ready' : 'not ready') + '</span>' +
         (isMine && isLeader && m.pid !== mp.pid && !playing ? '<button class="sec" data-kick="' + esc(m.pid) + '">x</button>' : '') + '</div>';
     });

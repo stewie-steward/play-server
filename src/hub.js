@@ -12,6 +12,7 @@ const MATCH_ENDED_KEEP_MS = 10 * 60_000;
 const MATCH_ABANDONED_MS = 30 * 60_000;
 const MATCH_MAX_MS = 4 * 3600_000;
 const MAX_TEAMS = 8;
+const START_WAIT_MS = 15_000;   // a match waits this long for slow pages, then starts without them
 const PID_RE = /^[0-9a-f]{16}$/;
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 
@@ -29,6 +30,7 @@ export class Hub {
     this.ipFails = new Map();   // ip -> Bucket (wrong room codes)
     this.dirty = new Set();
     this.shuttingDown = false;
+    this.startWaitMs = START_WAIT_MS;
     this.turnTimer = setInterval(() => this.tick(), TURN_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5000);
     this.turnTimer.unref(); this.sweepTimer.unref();
@@ -332,6 +334,7 @@ export class Hub {
     const match = {
       id: mid, roomCode: room.code, groupId: g.id, game: def.id, seed: randomSeed(), options: { ...g.options }, players,
       turn: 0, log: {}, pending: [], joined: new Set(), spectators: new Set(), hashes: new Map(), desynced: new Set(),
+      started: false, everJoined: new Set(), firstJoinAt: 0,
       ended: false, result: null, startedAt: Date.now(), endedAt: 0, lastJoined: Date.now(),
     };
     this.matches.set(mid, match);
@@ -382,12 +385,20 @@ export class Hub {
     ctx.matchId = match.id;
     (me ? match.joined : match.spectators).add(p.pid);
     match.lastJoined = Date.now();
+    if (me) { match.everJoined.add(p.pid); if (!match.firstJoinAt) match.firstJoinAt = Date.now(); }
     send(p.ws, {
       type: 'match.state', mid: match.id, game: match.game, seed: match.seed, options: match.options, players: match.players,
-      you: slot, turn: match.turn, log: match.log, turnMs: TURN_MS, ended: match.ended, result: match.result,
+      you: slot, turn: match.turn, log: match.log, turnMs: TURN_MS, started: match.started, ended: match.ended, result: match.result,
       online: match.players.filter((x) => match.joined.has(x.pid)).map((x) => x.slot),
     });
     this.matchPresence(match.id, p);
+    if (!match.started && match.everJoined.size === match.players.length) this.startMatch(match);
+  }
+
+  startMatch(match) {
+    match.started = true;
+    this.matchBroadcast(match, { type: 'match.start', turn: match.turn, late: match.players.filter((x) => !match.everJoined.has(x.pid)).map((x) => x.slot) });
+    log(`match ${match.id} clock started`);
   }
 
   matchLeave(ctx) {
@@ -468,6 +479,10 @@ export class Hub {
   tick() {
     for (const match of this.matches.values()) {
       if (match.ended) continue;
+      if (!match.started) {
+        // hold turn 0 until every seat has loaded the page once, or the wait is over
+        if (match.firstJoinAt && Date.now() - match.firstJoinAt > this.startWaitMs) this.startMatch(match); else continue;
+      }
       if (!match.joined.size && !match.spectators.size) continue; // clock only runs while somebody watches
       const n = match.turn++;
       const inputs = match.pending; match.pending = [];

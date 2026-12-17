@@ -75,18 +75,26 @@ test('room, group, ready/size rules, launch, lockstep turns', async () => {
     ga.send({ type: 'match.join', mid: la.mid });
     const sa = await ga.wait('match.state');
     assert.equal(sa.you, 0); assert.equal(sa.players.length, 2);
+    assert.equal(sa.started, false);
+    // the clock is held until the other seat has loaded its page too
+    ga.send({ type: 'match.input', d: { x: 0 } });
+    await sleep(350);
+    assert.equal(ga.msgs.some((m) => m.type === 'turn'), false, 'no turns before everybody joined');
     assert.deepEqual(sa.players.map((p) => p.team), [0, 1]); // versus: own team each
     gb.send({ type: 'match.join', mid: la.mid });
     const sb = await gb.wait('match.state');
     assert.equal(sb.you, 1); assert.equal(sb.seed, sa.seed);
+    assert.deepEqual((await ga.wait('match.start')).late, []);
+    assert.equal((await gb.wait('match.start')).turn, 0);
     // inputs end up in turns, in order, with the sender's slot
     ga.send({ type: 'match.input', d: { x: 1 } });
     gb.send({ type: 'match.input', d: { x: 2 } });
     const t = await ga.wait((m) => m.type === 'turn' && m.i.length > 0);
     const tb = await gb.wait((m) => m.type === 'turn' && m.n === t.n);
     assert.deepEqual(t, tb);
-    assert.equal(t.i.length, 2);
-    assert.deepEqual(t.i.map((x) => x[0]).sort(), [0, 1]);
+    assert.equal(t.n, 0);                       // the early input is part of turn 0, nothing ran before
+    assert.equal(t.i.length, 3);
+    assert.deepEqual(t.i.map((x) => x[0]).sort(), [0, 0, 1]);
     // turn numbers are gapless and ~10/s
     await sleep(500);
     const ns = ga.msgs.filter((m) => m.type === 'turn').map((m) => m.n);
@@ -111,7 +119,8 @@ test('room, group, ready/size rules, launch, lockstep turns', async () => {
     gb2.send({ type: 'match.join', mid: la.mid });
     const sb2 = await gb2.wait('match.state');
     assert.equal(sb2.you, 1);
-    assert.equal(sb2.log[t.n].length, 2);
+    assert.equal(sb2.log[t.n].length, 3);
+    assert.equal(sb2.started, true);
     assert.ok(sb2.turn > t.n);
     // end: first report wins, group goes back to the lobby
     ga.send({ type: 'match.end', result: { winner: 0 } });

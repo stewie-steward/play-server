@@ -14,6 +14,7 @@ import { intEnv, log } from './util.js';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
 const MAX_MSG = 4096;
+const SPIKE_IDS = ['col-strat', 'storm-castle', 'conquering-settlers']; // games with a plan in public/spike/run.js
 
 /**
  * Start the server. All options default to environment variables so tests can pass them directly.
@@ -52,7 +53,7 @@ export async function start(o = {}) {
   const spikeCache = new Map();
   const spike = (id) => {
     const root = store.rootOf(id);
-    if (!root || !fs.existsSync(path.join(root, 'sim.js')) || !['col-strat', 'storm-castle', 'conquering-settlers'].includes(id)) return Promise.resolve(null);
+    if (!root || !fs.existsSync(path.join(root, 'sim.js')) || !SPIKE_IDS.includes(id)) return Promise.resolve(null);
     const key = id + ':' + (store.status[id]?.fetchedAt || 0);
     if (!spikeCache.has(key)) {
       spikeCache.set(key, new Promise((resolve, reject) => {

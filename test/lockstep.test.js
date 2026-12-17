@@ -123,3 +123,24 @@ test('abandoned and ended matches are cleaned up', async () => {
     assert.equal((await a.next('error')).code, 'no_match');
   } finally { await app.close(); }
 });
+
+test('a missing player does not hold the match forever', async () => {
+  const app = await boot();
+  app.hub.startWaitMs = 300;
+  try {
+    const a = await connect(app, 'A'); const b = await connect(app, 'B');
+    a.send({ type: 'room.create', game: 'duel' });
+    const r = await a.wait((m) => m.type === 'room' && m.code);
+    b.send({ type: 'room.join', code: r.code });
+    const rb = await b.wait((m) => m.type === 'room' && m.players && m.players.length === 2);
+    b.send({ type: 'group.join', gid: rb.groups[0].id }); b.send({ type: 'group.ready', ready: true });
+    await a.wait((m) => m.type === 'room' && m.groups[0].members.length === 2 && m.groups[0].members[1].ready);
+    a.send({ type: 'group.start' });
+    const l = await a.wait('launch');
+    const ga = await connect(app, '', { pid: a.pid, token: a.token });
+    ga.send({ type: 'match.join', mid: l.mid });
+    const st = await ga.wait('match.start', 2000);
+    assert.deepEqual(st.late, [1]);
+    await ga.wait('turn');
+  } finally { await app.close(); }
+});

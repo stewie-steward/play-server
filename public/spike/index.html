@@ -14,7 +14,7 @@
 </head>
 <body>
 <h2>Determinism check</h2>
-<p class="dim">Runs a scripted, seeded game on each game's own simulation in this browser and compares the checkpoints with a run on the server (node). All lines must say MATCH before lockstep multiplayer is safe across devices.</p>
+<p class="dim">Runs a scripted, seeded game on each game's own simulation in this browser and compares the whole game state (bit for bit) at checkpoints with a run on the server (node). Open it on every kind of device you play on. All lines must say MATCH before lockstep multiplayer is safe across devices.</p>
 <button id="go">Run check</button>
 <div id="out"></div>
 <div class="dim" id="ua"></div>
@@ -42,10 +42,11 @@
       var S = await loadSim(id);
       st.textContent = 'running...';
       await new Promise(function (r) { setTimeout(r, 30); });
-      var t0 = Date.now(), mine = SpikeRun.run(id, S), ms = Date.now() - t0, bad = -1;
+      var t0 = Date.now(), run = SpikeRun.run(id, S), mine = run.checkpoints, ms = Date.now() - t0, bad = -1;
       for (var i = 0; i < ref.checkpoints.length; i++) if (String(mine[i][1]) !== String(ref.checkpoints[i][1]) || mine[i][0] !== ref.checkpoints[i][0]) { bad = i; break; }
       if (mine.length !== ref.checkpoints.length) bad = Math.min(mine.length, ref.checkpoints.length);
-      if (bad < 0) { st.className = 'st ok'; st.textContent = 'MATCH'; det.textContent = mine.length + ' checkpoints, ' + ms + ' ms here, ' + ref.ms + ' ms on server'; }
+      var acts = run.actions.ok + '/' + run.actions.tried + ' scripted actions accepted' + (run.actions.ok === ref.actions.ok ? '' : ' (server: ' + ref.actions.ok + ')'); if (run.actions.ok !== ref.actions.ok && bad < 0) bad = 0;
+      if (bad < 0) { st.className = 'st ok'; st.textContent = 'MATCH'; det.textContent = mine.length + ' bit-exact checkpoints, ' + acts + ', ' + ms + ' ms here, ' + ref.ms + ' ms on server'; }
       else { st.className = 'st bad'; st.textContent = 'MISMATCH'; det.innerHTML = 'first difference at checkpoint ' + (bad + 1) + ' (tick ' + (ref.checkpoints[bad] || [])[0] + '): here <code>' + (mine[bad] || [])[1] + '</code> server <code>' + (ref.checkpoints[bad] || [])[1] + '</code>'; }
       return bad < 0;
     } catch (e) { st.className = 'st bad'; st.textContent = 'ERROR'; det.textContent = String(e.message || e); return false; }

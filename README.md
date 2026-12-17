@@ -95,12 +95,14 @@ const drv = mp.driver({
 // every frame: drv.pump(dtMs);   to act: mp.input(data);   when over: mp.end(result); mp.backToHub();
 ```
 
+The server holds turn 0 until every seated player has opened the game page once (or 15 s have passed since the first one), then sends `match.start`; until then `drv.pump` has nothing to run, so show a "waiting for players" state. Late players catch up from the log.
+
 Rules for the sim: seeded RNG only, no wall-clock, no `Math.pow/hypot/sin/cos` in anything that affects state, all player actions go through `applyInput`. Pause is not possible in a lockstep match.
 
 ### Wire protocol (JSON text frames, max 4 KB)
 
 Client to server: `hello`, `name`, `room.create|join|leave`, `group.create|join|leave|ready|team|game|options|kick|start`, `match.join|input|hash|end`, `ping`.
-Server to client: `welcome`, `room` (full snapshot, sent on every change), `launch`, `match.state`, `turn` (every 100 ms while somebody is connected), `match.presence`, `match.ended`, `desync`, `error`, `kicked`, `server.shutdown`, `pong`.
+Server to client: `welcome`, `room` (full snapshot, sent on every change), `launch`, `match.state`, `match.start`, `turn` (every 100 ms once started and while somebody is connected), `match.presence`, `match.ended`, `desync`, `error`, `kicked`, `server.shutdown`, `pong`.
 
 ## Device check
 
