@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { randomCode, normCode, randomId, randomSeed, sanitizeName, Bucket, log } from './util.js';
+import { randomCode, normCode, randomId, randomSeed, sanitizeName, sanitizeChat, Bucket, log } from './util.js';
 
 export const TURN_MS = 100;
 const ROOM_CAP = 16;
@@ -12,6 +12,7 @@ const MATCH_ENDED_KEEP_MS = 10 * 60_000;
 const MATCH_ABANDONED_MS = 30 * 60_000;
 const MATCH_MAX_MS = 4 * 3600_000;
 const MAX_TEAMS = 8;
+const CHAT_KEEP = 50;
 const START_WAIT_MS = 15_000;   // a match waits this long for slow pages, then starts without them
 const PID_RE = /^[0-9a-f]{16}$/;
 const TOKEN_RE = /^[0-9a-f]{32}$/;
@@ -43,6 +44,8 @@ export class Hub {
   }
 
   game(id) { return this.store.games.find((g) => g.id === id && g.enabled && this.store.isAvailable(id)); }
+  /** A game a game session can be about: available and multiplayer-capable. */
+  sessionGame(id) { const g = this.game(id); return g && this.store.supportsMp(id) ? g : null; }
   tokenFor(pid) { return crypto.createHmac('sha256', this.secret).update(pid).digest('hex').slice(0, 32); }
 
   // ---------- connection lifecycle ----------
@@ -74,19 +77,19 @@ export class Hub {
     const g = room && this.groupOf(room, p.pid);
     if (g && g.state === 'playing' && this.matches.has(g.matchId)) out.match = { mid: g.matchId, game: g.game, url: `/${g.game}/?mp=${g.matchId}` };
     send(ws, out);
-    if (room) this.markDirty(room);
+    if (room) { this.sendChatHistory(p, room); this.markDirty(room); }
     return ctx;
   }
 
   newPlayer(pid) {
-    const p = { pid, short: pid.slice(0, 4).toUpperCase(), name: '', ws: null, room: null, offlineSince: 0, lastSeen: Date.now() };
+    const p = { pid, short: pid.slice(0, 4).toUpperCase(), name: '', ws: null, room: null, offlineSince: 0, lastSeen: Date.now(), chatBucket: new Bucket(4, 0.5) };
     this.players.set(pid, p);
     return p;
   }
 
   publicGames() {
     return this.store.games.filter((g) => g.enabled && this.store.isAvailable(g.id)).map((g) => ({
-      id: g.id, name: g.name, description: g.description, players: g.players, mode: g.mode, teams: g.teams, url: `/${g.id}/`,
+      id: g.id, name: g.name, description: g.description, players: g.players, mode: g.mode, teams: g.teams, url: `/${g.id}/`, multiplayer: this.store.supportsMp(g.id),
     }));
   }
 
@@ -127,28 +130,29 @@ export class Hub {
       case 'room.create': return this.roomCreate(ctx, msg);
       case 'room.join': return this.roomJoin(ctx, msg);
       case 'room.leave': return this.leaveRoom(p);
+      case 'chat': return this.chatSend(ctx, msg);
       case 'group.create': return this.groupCreate(ctx, msg);
       case 'group.join': return this.groupJoin(ctx, msg);
       case 'group.leave': return this.groupLeave(p);
       case 'group.ready': return this.groupMut(ctx, (room, g, m) => { m.ready = !!msg.ready; });
       case 'group.team': return this.groupMut(ctx, (room, g, m) => {
         const tm = msg.team | 0;
-        if (!this.gameOf(g)?.teams) return err(ws, 'bad_request', 'game has no teams', t);
+        if (!this.gameOf(g)?.teams) return err(ws, 'bad_request', 'this game has no teams', t);
         if (tm < 0 || tm >= MAX_TEAMS) return err(ws, 'bad_request', 'bad team', t);
-        m.team = tm; m.ready = false;
+        m.team = tm; m.ready = m.pid === g.leader;
       });
       case 'group.game': return this.groupLeader(ctx, (room, g) => {
-        const def = this.game(msg.game);
-        if (!def) return err(ws, 'bad_game', 'game not available', t);
+        const def = this.sessionGame(msg.game);
+        if (!def) return err(ws, 'bad_game', 'game not available for multiplayer', t);
         if (g.members.length > def.players.max) return err(ws, 'too_many', `${def.name} allows at most ${def.players.max} players`, t);
         g.game = def.id; g.options = {};
-        for (const m of g.members) m.ready = false;
+        this.resetReady(g);
       });
       case 'group.options': return this.groupLeader(ctx, (room, g) => {
         const o = cleanOptions(msg.options);
         if (!o) return err(ws, 'bad_request', 'options must be a small flat object', t);
         g.options = o;
-        for (const m of g.members) m.ready = false;
+        this.resetReady(g);
       });
       case 'group.kick': return this.groupLeader(ctx, (room, g) => {
         const pid = String(msg.pid || '');
@@ -156,7 +160,7 @@ export class Hub {
         const k = this.players.get(pid);
         if (!k || !g.members.some((m) => m.pid === pid)) return;
         this.removeFromGroup(room, k);
-        if (k.ws) send(k.ws, { type: 'kicked', msg: 'removed from the group' });
+        if (k.ws) send(k.ws, { type: 'kicked', msg: 'removed from the game session' });
       });
       case 'group.start': return this.groupStart(ctx);
       case 'match.join': return this.matchJoin(ctx, msg);
@@ -178,12 +182,12 @@ export class Hub {
     if (p.room) this.leaveRoom(p);
     if (this.rooms.size >= MAX_ROOMS) return err(p.ws, 'busy', 'server is full', 'room.create');
     let code; do { code = randomCode(4); } while (this.rooms.has(code));
-    const room = { code, members: new Set(), groups: new Map(), createdAt: Date.now(), lastActive: Date.now() };
+    const room = { code, members: new Set(), groups: new Map(), chat: [], chatSeq: 0, createdAt: Date.now(), lastActive: Date.now() };
     this.rooms.set(code, room);
     this.enterRoom(room, p);
     log(`room ${code} created`);
     if (msg.game) {
-      const def = this.game(msg.game);
+      const def = this.sessionGame(msg.game);
       if (def) this.newGroup(room, p, def);
     }
     this.markDirty(room);
@@ -204,13 +208,17 @@ export class Hub {
     if (p.room) this.leaveRoom(p);
     this.enterRoom(room, p);
     if (msg.game && !room.groups.size) {
-      const def = this.game(msg.game);
+      const def = this.sessionGame(msg.game);
       if (def && room.members.size === 1) this.newGroup(room, p, def);
     }
     this.markDirty(room);
   }
 
-  enterRoom(room, p) { room.members.add(p.pid); p.room = room.code; room.lastActive = Date.now(); }
+  enterRoom(room, p) {
+    room.members.add(p.pid); p.room = room.code; room.lastActive = Date.now();
+    this.sendChatHistory(p, room);
+    this.chatPush(room, { sys: true, text: `${p.name} joined` });
+  }
 
   leaveRoom(p) {
     const room = this.roomOf(p);
@@ -218,6 +226,7 @@ export class Hub {
     this.removeFromGroup(room, p, true);
     room.members.delete(p.pid);
     p.room = null;
+    if (room.members.size) this.chatPush(room, { sys: true, text: `${p.name} left` });
     if (p.ws) send(p.ws, { type: 'room', code: null });
     if (!room.members.size) { this.rooms.delete(room.code); this.dirty.delete(room); log(`room ${room.code} closed`); }
     else this.markDirty(room);
@@ -235,11 +244,11 @@ export class Hub {
   groupCreate(ctx, msg) {
     const p = ctx.player; const room = this.roomOf(p);
     if (!room) return err(p.ws, 'no_room', 'join a room first', 'group.create');
-    const def = this.game(msg.game);
-    if (!def) return err(p.ws, 'bad_game', 'game not available', 'group.create');
-    if (room.groups.size >= GROUPS_PER_ROOM) return err(p.ws, 'too_many', 'too many groups in this room', 'group.create');
+    const def = this.sessionGame(msg.game);
+    if (!def) return err(p.ws, 'bad_game', 'game not available for multiplayer', 'group.create');
+    if (room.groups.size >= GROUPS_PER_ROOM) return err(p.ws, 'too_many', 'too many game sessions in this room', 'group.create');
     const old = this.groupOf(room, p.pid);
-    if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your group is playing', 'group.create'); this.removeFromGroup(room, p); }
+    if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your game session is playing', 'group.create'); this.removeFromGroup(room, p); }
     this.newGroup(room, p, def);
     this.markDirty(room);
   }
@@ -248,13 +257,13 @@ export class Hub {
     const p = ctx.player; const room = this.roomOf(p);
     if (!room) return err(p.ws, 'no_room', 'join a room first', 'group.join');
     const g = room.groups.get(String(msg.gid || ''));
-    if (!g) return err(p.ws, 'no_group', 'no such group', 'group.join');
+    if (!g) return err(p.ws, 'no_group', 'no such game session', 'group.join');
     if (g.members.some((m) => m.pid === p.pid)) return;
-    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is playing', 'group.join');
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'game session is playing', 'group.join');
     const def = this.gameOf(g);
     if (g.members.length >= def.players.max) return err(p.ws, 'group_full', `${def.name} allows at most ${def.players.max} players`, 'group.join');
     const old = this.groupOf(room, p.pid);
-    if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your group is playing', 'group.join'); this.removeFromGroup(room, p); }
+    if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your game session is playing', 'group.join'); this.removeFromGroup(room, p); }
     g.members.push({ pid: p.pid, ready: false, team: this.defaultTeam(g) });
     this.markDirty(room);
   }
@@ -271,7 +280,7 @@ export class Hub {
     const room = this.roomOf(p);
     if (!room) return;
     const g = this.groupOf(room, p.pid);
-    if (g && g.state === 'playing') return err(p.ws, 'in_match', 'your group is playing', 'group.leave');
+    if (g && g.state === 'playing') return err(p.ws, 'in_match', 'your game session is playing', 'group.leave');
     this.removeFromGroup(room, p);
     this.markDirty(room);
   }
@@ -292,8 +301,8 @@ export class Hub {
   groupMut(ctx, fn) {
     const p = ctx.player; const room = this.roomOf(p);
     const g = room && this.groupOf(room, p.pid);
-    if (!g) return err(p.ws, 'no_group', 'you are not in a group');
-    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is playing');
+    if (!g) return err(p.ws, 'no_group', 'you are not in a game session');
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'game session is playing');
     const m = g.members.find((x) => x.pid === p.pid);
     if (fn(room, g, m) !== false) { if (g.leader === p.pid) m.ready = true; this.markDirty(room); }
   }
@@ -301,9 +310,9 @@ export class Hub {
   groupLeader(ctx, fn) {
     const p = ctx.player; const room = this.roomOf(p);
     const g = room && this.groupOf(room, p.pid);
-    if (!g) return err(p.ws, 'no_group', 'you are not in a group');
-    if (g.leader !== p.pid) return err(p.ws, 'not_leader', 'only the group leader can do that');
-    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is playing');
+    if (!g) return err(p.ws, 'no_group', 'you are not in a game session');
+    if (g.leader !== p.pid) return err(p.ws, 'not_leader', 'only the session leader can do that');
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'game session is playing');
     fn(room, g);
     this.markDirty(room);
   }
@@ -312,11 +321,11 @@ export class Hub {
     const p = ctx.player; const room = this.roomOf(p);
     const g = room && this.groupOf(room, p.pid);
     const ref = 'group.start';
-    if (!g) return err(p.ws, 'no_group', 'you are not in a group', ref);
-    if (g.leader !== p.pid) return err(p.ws, 'not_leader', 'only the group leader can start', ref);
-    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'group is already playing', ref);
-    const def = this.game(g.game);
-    if (!def) return err(p.ws, 'bad_game', 'game not available', ref);
+    if (!g) return err(p.ws, 'no_group', 'you are not in a game session', ref);
+    if (g.leader !== p.pid) return err(p.ws, 'not_leader', 'only the session leader can start', ref);
+    if (g.state !== 'lobby') return err(p.ws, 'in_match', 'game session is already playing', ref);
+    const def = this.sessionGame(g.game);
+    if (!def) return err(p.ws, 'bad_game', 'game not available for multiplayer', ref);
     const n = g.members.length;
     if (n < def.players.min) return err(p.ws, 'too_few', `${def.name} needs at least ${def.players.min} players`, ref);
     if (n > def.players.max) return err(p.ws, 'too_many', `${def.name} allows at most ${def.players.max} players`, ref);
@@ -341,7 +350,34 @@ export class Hub {
     g.state = 'playing'; g.matchId = mid; g.lastResult = null;
     log(`match ${mid} (${def.id}) started in room ${room.code} with ${n} players`);
     for (const pl of players) send(this.players.get(pl.pid).ws, { type: 'launch', mid, game: def.id, url: `/${def.id}/?mp=${mid}` });
+    const lp = this.players.get(g.leader);
+    this.chatPush(room, { sys: true, text: `${lp ? lp.name : 'The leader'} started ${def.name} (${players.map((x) => x.name).join(def.mode === 'versus' ? ' vs ' : ', ')})` });
     this.markDirty(room);
+  }
+
+  // ---------- chat ----------
+
+  /** The leader is always ready; changing the game or its options un-readies everybody else. */
+  resetReady(g) { for (const m of g.members) m.ready = m.pid === g.leader; }
+
+  sendChatHistory(p, room) { if (p.ws) send(p.ws, { type: 'chat.history', msgs: room.chat }); }
+
+  chatPush(room, m) {
+    const e = { id: ++room.chatSeq, t: Date.now(), ...m };
+    room.chat.push(e);
+    if (room.chat.length > CHAT_KEEP) room.chat.shift();
+    room.lastActive = Date.now();
+    const s = JSON.stringify({ type: 'chat', m: e });
+    for (const pid of room.members) { const pl = this.players.get(pid); if (pl && pl.ws) send(pl.ws, s); }
+  }
+
+  chatSend(ctx, msg) {
+    const p = ctx.player, room = this.roomOf(p);
+    if (!room) return err(p.ws, 'no_room', 'join a room first', 'chat');
+    const text = sanitizeChat(msg.text);
+    if (!text) return;
+    if (!p.chatBucket.take()) return err(p.ws, 'rate_limited', 'slow down a little', 'chat');
+    this.chatPush(room, { pid: p.pid, name: p.name, text });
   }
 
   // ---------- room snapshots ----------
@@ -470,7 +506,8 @@ export class Hub {
     const g = room && room.groups.get(match.groupId);
     if (g && g.matchId === match.id) {
       g.state = 'lobby'; g.matchId = null; g.lastResult = { game: match.game, result, players: match.players.map((x) => ({ pid: x.pid, name: x.name, team: x.team })) };
-      for (const m of g.members) m.ready = m.pid === g.leader;
+      this.resetReady(g);
+      this.chatPush(room, { sys: true, text: `${this.gameOf(g)?.name || match.game} finished` });
       this.markDirty(room);
     }
     log(`match ${match.id} ended`);

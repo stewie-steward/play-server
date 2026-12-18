@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boot, loadMP, connect } from './helpers.js';
-import { Sim, END_TURN } from '../public/demo/sim.js';
+import { Sim, END_TURN } from './fixtures/demo/sim.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

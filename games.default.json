@@ -7,7 +7,10 @@
       "repo": "stewie-steward/col-strat",
       "ref": "main",
       "enabled": true,
-      "players": { "min": 2, "max": 2 },
+      "players": {
+        "min": 2,
+        "max": 2
+      },
       "mode": "versus"
     },
     {
@@ -17,7 +20,10 @@
       "repo": "stewie-steward/storm-castle",
       "ref": "main",
       "enabled": true,
-      "players": { "min": 2, "max": 2 },
+      "players": {
+        "min": 2,
+        "max": 2
+      },
       "mode": "coop"
     },
     {
@@ -27,17 +33,11 @@
       "repo": "stewie-steward/conquering-settlers",
       "ref": "main",
       "enabled": true,
-      "players": { "min": 2, "max": 8 },
+      "players": {
+        "min": 2,
+        "max": 8
+      },
       "mode": "teams"
-    },
-    {
-      "id": "demo",
-      "name": "Demo (lockstep test)",
-      "description": "Claim cells together, works alone too: tests the connection, no real game",
-      "dir": "public/demo",
-      "enabled": true,
-      "players": { "min": 1, "max": 8 },
-      "mode": "coop"
     }
   ]
 }
