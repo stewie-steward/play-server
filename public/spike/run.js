@@ -40,6 +40,16 @@
         S.tick(g);
         if ((t + 1) % STEP === 0) out.push([t + 1, deepHash(g)]);
       }
+      // two-player (multiplayer) mode: both slots deploy, checkpoints are numbered from 100000
+      var p = S.newGame({ seed: 20261218, pvp: true });
+      if (p.pvp) {
+        p.credits.p = p.credits.e = 300;
+        for (var u = 0; u < 5400; u++) {
+          if (u % 40 === 0) { acts.tried += 2; if (!S.apply(p, { a: 's', t: types[(u / 40) % 6 | 0], c: (u / 40 * 3) % 3 | 0 }, 0)) acts.ok++; if (!S.apply(p, { a: 's', t: types[(u / 40 + 2) % 6 | 0], c: 4 + ((u / 40 * 5) % 3 | 0) }, 1)) acts.ok++; }
+          S.tick(p);
+          if ((u + 1) % STEP === 0) out.push([100000 + u + 1, deepHash(p)]);
+        }
+      }
       return out;
     },
     'storm-castle': function (S, acts) {
