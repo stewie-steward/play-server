@@ -41,7 +41,7 @@
     this.pid = id.pid || null; this.token = id.token || null;
     this.name = opts.name || id.name || '';
     this.short = this.pid ? this.pid.slice(0, 4).toUpperCase() : '';
-    this.room = { code: null }; this.games = []; this.pendingMatch = null;
+    this.room = { code: null }; this.chatLog = []; this.games = []; this.pendingMatch = null;
     this.rtt = 0; this.online = false; this.matchId = null; this.matchOpts = null;
     this._closed = false; this._retry = 0; this._queue = [];
     this._drivers = [];
@@ -106,7 +106,9 @@
   Client.prototype._dispatch = function (m) {
     switch (m.type) {
       case 'pong': this.rtt = Date.now() - m.t; break;
-      case 'room': this.room = m; break;
+      case 'room': this.room = m; if (!m.code) this.chatLog = []; break;
+      case 'chat.history': this.chatLog = (m.msgs || []).slice(); break;
+      case 'chat': this.chatLog = (this.chatLog || []).concat([m.m]).slice(-50); break;
       case 'name': this.name = m.name; saveId(this.storage, { pid: this.pid, token: this.token, name: this.name }); break;
       case 'match.state': this._matchState(m); return;
       case 'turn': for (var i = 0; i < this._drivers.length; i++) this._drivers[i]._turn(m); break;
@@ -121,6 +123,8 @@
   Client.prototype.createRoom = function (game) { return this.send({ type: 'room.create', game: game || undefined }); };
   Client.prototype.joinRoom = function (code, game) { return this.send({ type: 'room.join', code: code, game: game || undefined }); };
   Client.prototype.leaveRoom = function () { return this.send({ type: 'room.leave' }); };
+  /** Room chat (text only, max 200 characters, a few messages per second). Incoming: 'chat.history' on entering a room, then 'chat' {m:{id,t,pid,name,text,sys}}; mp.chatLog holds the last 50. */
+  Client.prototype.chat = function (text) { return this.send({ type: 'chat', text: String(text || '') }); };
   Client.prototype.createGroup = function (game) { return this.send({ type: 'group.create', game: game }); };
   Client.prototype.joinGroup = function (gid) { return this.send({ type: 'group.join', gid: gid }); };
   Client.prototype.leaveGroup = function () { return this.send({ type: 'group.leave' }); };

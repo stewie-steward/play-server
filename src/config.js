@@ -8,7 +8,9 @@ export const MODES = ['versus', 'coop', 'teams'];
  *  - repo:    "owner/name" on GitHub (public), fetched as tarball at `ref` (default "main")
  *  - dir:     serve a local directory instead of fetching (relative to the server's app dir, or absolute)
  *  - mode:    versus = every player is their own team, coop = everybody on one team,
- *             teams  = players pick teams in the group (needs players.max >= 3 to make sense)
+ *             teams  = players pick teams in the game session (needs players.max >= 3 to make sense)
+ *  - multiplayer: true/false. Left out = automatic: a game whose index.html loads mp.v1.js can be played in a game session,
+ *             any other game stays single player (it would start a separate game for every player)
  *  - teams:   (informational, derived from mode === 'teams') hub shows a team picker
  */
 export function validateGames(raw) {
@@ -37,6 +39,7 @@ export function validateGames(raw) {
       ref: g.ref || 'main',
       dir: g.dir || null,
       enabled: g.enabled !== false,
+      multiplayer: typeof g.multiplayer === 'boolean' ? g.multiplayer : null,
       players: { min, max },
       mode,
       teams: mode === 'teams',

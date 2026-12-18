@@ -12,7 +12,7 @@ export function tmp(prefix = 'play-test-') { return fs.mkdtempSync(path.join(os.
 
 export function fakeGame(dir, title = 'g') {
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><title>${title}</title>`);
+  fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><title>${title}</title><script src="/mp.v1.js"></script>`);
   fs.writeFileSync(path.join(dir, 'sim.js'), '// sim');
   fs.writeFileSync(path.join(dir, '.secret'), 'nope');
   return dir;

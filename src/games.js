@@ -19,6 +19,7 @@ export class GameStore {
     this.token = token || '';
     this.status = {};
     this.games = [];
+    this.mpCache = new Map();
     fs.mkdirSync(cacheDir, { recursive: true });
   }
 
@@ -32,6 +33,23 @@ export class GameStore {
   }
 
   isAvailable(id) { return !!this.rootOf(id); }
+
+  /** Can the game be played in a game session? config `multiplayer` wins, else: does its index.html load mp.v1.js? */
+  supportsMp(id) {
+    const g = this.games.find((x) => x.id === id && x.enabled);
+    if (!g) return false;
+    if (typeof g.multiplayer === 'boolean') return g.multiplayer;
+    const root = this.rootOf(id);
+    if (!root) return false;
+    try {
+      const f = path.join(root, 'index.html'), st = fs.statSync(f), key = st.mtimeMs + ':' + st.size;
+      const c = this.mpCache.get(f);
+      if (c && c.key === key) return c.val;
+      const val = fs.readFileSync(f, 'utf8').includes('mp.v1.js');
+      this.mpCache.set(f, { key, val });
+      return val;
+    } catch { return false; }
+  }
 
   async sync(games) {
     this.games = games;

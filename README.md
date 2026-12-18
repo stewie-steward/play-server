@@ -2,8 +2,8 @@
 
 One small container that runs three things on a single origin:
 
-- **Session server**: WebSocket relay for lockstep multiplayer (rooms, groups, match turns). It contains no game logic.
-- **Hub**: the lobby website at `/` (host or join a room, form groups, start a game, come back).
+- **Session server**: WebSocket relay for lockstep multiplayer (rooms, chat, game sessions, match turns). It contains no game logic.
+- **Hub**: the lobby website at `/` (host or join a room, chat, form game sessions, start a game, come back).
 - **Game host**: serves browser games from GitHub repos under `/<game-id>/`.
 
 Because hub, games and WebSocket share one origin, every page shares the same `localStorage` (player id and name) and there is no CORS to configure.
@@ -42,8 +42,9 @@ Without a config file the bundled `games.default.json` is used. Games are fetche
 | `id` | URL segment, `a-z 0-9 -`. The game is served at `/<id>/`. |
 | `repo` / `ref` | GitHub `owner/name` (public) and branch, tag or commit. `dir` can be used instead of `repo` to serve a local folder. |
 | `enabled` | `false` hides the game from the hub and from the URL space. |
-| `players.min/max` | The hub refuses to start a group outside this range (max 16). |
-| `mode` | `versus`: every player is a team of their own. `coop`: everybody on one team. `teams`: players pick a team in the group (at least two teams needed to start). |
+| `players.min/max` | The hub refuses to start a game session outside this range (max 16). |
+| `multiplayer` | Optional. Left out, the server detects it: a game whose `index.html` loads `mp.v1.js` can be played in a game session, any other game is served as before but listed as "single player only" (otherwise every player would get a separate game). `true` / `false` overrides the detection. |
+| `mode` | `versus`: every player is a team of their own. `coop`: everybody on one team. `teams`: players pick a team in the game session (at least two teams needed to start). |
 
 The game's `index.html` must be at the repo root and must use relative paths. Reload after editing the file with `kill -HUP <pid>` (or `docker kill -s HUP <container>`), or just restart.
 
@@ -54,7 +55,8 @@ Image: `ghcr.io/stewie-steward/play-server:latest` (linux/amd64 and linux/arm64)
 1. Copy `games.default.json` to `games.json` and edit it, then adapt `stack.example.yml` (proxy network, labels) and run `docker stack deploy -c stack.example.yml play`.
 2. The container speaks plain HTTP and WebSocket on port 8080 and exposes `/health`. **TLS is the reverse proxy's job, and the proxy must pass WebSocket upgrades** (`Upgrade` and `Connection` headers) for the path `/ws`. Traefik and Caddy do this by default, nginx needs `proxy_http_version 1.1` plus the two headers.
 3. Run exactly **one replica**: rooms and matches live in memory.
-4. A nightly update is one command, see `scripts/nightly-update.sh`. A restart re-fetches all games and **drops running rooms and matches**; connected pages reconnect on their own and land in an empty hub.
+4. An old `games.json` that still has the removed `demo` entry (`dir: public/demo`) keeps working: the game is simply not available and hidden. You can delete the entry.
+5. A nightly update is one command, see `scripts/nightly-update.sh`. A restart re-fetches all games and **drops running rooms and matches**; connected pages reconnect on their own and land in an empty hub.
 
 ### Environment
 
@@ -75,11 +77,13 @@ Image: `ghcr.io/stewie-steward/play-server:latest` (linux/amd64 and linux/arm64)
 
 - A player id (`pid`) plus a signed token is created on first visit and kept in `localStorage` (`play.identity`). No login. The hub shows the name with the short id (`#A7F3`) next to it. Names are cut to 12 characters.
 - Host: the hub creates a room with a 4-character code and an invite link `https://<host>/?join=ABCD` (with QR code). Join: type the code or open the link.
-- In a room, players form groups, the leader picks the game and presses Start. All members are sent to `/<game>/?mp=<match id>`. After the match the group is back in the lobby.
+- In a room everybody can chat (the last 50 lines are kept per room, 200 characters per line, plain text only; joins, leaves and match starts show up as grey lines).
+- Players form **game sessions** (a game session is the players who play one game together). The leader picks the game and presses Start; the leader is always ready, the others press Ready, and changing the game or its options resets the others. All members are sent straight into the game at `/<game>/?mp=<match id>`. After the match the game session is back in the lobby.
+- Links into the hub from a game: `/?host=<game id>` creates a room with a session for that game, `/#join` opens the hub with the code field focused, `/?join=ABCD` joins a room.
 
 ## For game authors
 
-A game page loads `/mp.v1.js` and runs the existing deterministic simulation on every client; the server only orders inputs.
+A game page loads `/mp.v1.js` (only when opened with `?mp=`, so the same page still works on GitHub Pages; having the file name `mp.v1.js` in the page is also what marks the game as multiplayer-capable) and runs the existing deterministic simulation on every client; the server only orders inputs.
 
 ```js
 const mp = new MP.Client();
@@ -101,8 +105,8 @@ Rules for the sim: seeded RNG only, no wall-clock, no `Math.pow/hypot/sin/cos` i
 
 ### Wire protocol (JSON text frames, max 4 KB)
 
-Client to server: `hello`, `name`, `room.create|join|leave`, `group.create|join|leave|ready|team|game|options|kick|start`, `match.join|input|hash|end`, `ping`.
-Server to client: `welcome`, `room` (full snapshot, sent on every change), `launch`, `match.state`, `match.start`, `turn` (every 100 ms once started and while somebody is connected), `match.presence`, `match.ended`, `desync`, `error`, `kicked`, `server.shutdown`, `pong`.
+Client to server: `hello`, `name`, `room.create|join|leave`, `chat`, `group.create|join|leave|ready|team|game|options|kick|start` ("group" is the wire name of a game session, kept so `mp.v1.js` stays compatible), `match.join|input|hash|end`, `ping`.
+Server to client: `welcome`, `room` (full snapshot, sent on every change), `chat.history` (when entering a room) and `chat` (one new line, `{m:{id,t,pid,name,text,sys}}`), `launch`, `match.state`, `match.start`, `turn` (every 100 ms once started and while somebody is connected), `match.presence`, `match.ended`, `desync`, `error`, `kicked`, `server.shutdown`, `pong`.
 
 ## Device check
 
@@ -110,4 +114,4 @@ Server to client: `welcome`, `room` (full snapshot, sent on every change), `laun
 
 ## Limits and safety
 
-Message cap 4 KB, per-connection rate limit, wrong room codes rate limited per address, 16 players per room, 8 groups per room, 300 rooms, idle rooms removed after 2 hours, offline players leave a room after 1 minute (10 minutes during a running match). Static files are served from a whitelist of file types; dotfiles and path traversal are refused. Clients are trusted: this is a relay for friends, not an anti-cheat system.
+Message cap 4 KB, per-connection rate limit, wrong room codes rate limited per address, 16 players per room, 8 game sessions per room, chat bursts of 4 lines then one per 2 seconds, 300 rooms, idle rooms removed after 2 hours, offline players leave a room after 1 minute (10 minutes during a running match). Static files are served from a whitelist of file types; dotfiles and path traversal are refused. Clients are trusted: this is a relay for friends, not an anti-cheat system.

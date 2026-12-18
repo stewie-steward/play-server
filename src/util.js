@@ -21,6 +21,12 @@ export function sanitizeName(n) {
   return s;
 }
 
+/** Chat text: no control, bidi or zero-width characters, one line, at most 200 characters. Rendered by the clients as text, never as HTML. */
+export function sanitizeChat(t) {
+  let s = String(t ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ');
+  return [...s.replace(/\s+/g, ' ').trim()].slice(0, 200).join('').trim();
+}
+
 /** Token bucket. */
 export class Bucket {
   constructor(capacity, perSecond) { this.cap = capacity; this.rate = perSecond; this.tokens = capacity; this.t = Date.now(); }
