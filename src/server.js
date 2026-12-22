@@ -14,7 +14,7 @@ import { intEnv, log } from './util.js';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
 const MAX_MSG = 4096;
-const SPIKE_IDS = ['col-strat', 'storm-castle', 'conquering-settlers']; // games with a plan in public/spike/run.js
+const SPIKE_IDS = ['col-strat', 'castle-storm', 'conquering-settlers']; // games with a plan in public/spike/run.js
 
 /**
  * Start the server. All options default to environment variables so tests can pass them directly.

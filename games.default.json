@@ -14,10 +14,10 @@
       "mode": "versus"
     },
     {
-      "id": "storm-castle",
-      "name": "Storm Castle",
+      "id": "castle-storm",
+      "name": "Castle Storm",
       "description": "Defend the castle together",
-      "repo": "stewie-steward/storm-castle",
+      "repo": "stewie-steward/castle-storm",
       "ref": "main",
       "enabled": true,
       "players": {

@@ -52,7 +52,7 @@
       }
       return out;
     },
-    'storm-castle': function (S, acts) {
+    'castle-storm': function (S, acts) {
       var g = S.newGame({ seed: 20261217 }), out = [], codes = ['B', 'A', 'F', 'T'], n = 0;
       for (var t = 0; t < 7200; t++) {
         if (t % 60 === 0) { acts.tried++; if (!S.act(g, { a: 'b', s: n % 6, k: codes[n % 4] })) acts.ok++; n++; }
