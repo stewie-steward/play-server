@@ -1,0 +1,3 @@
+# Node 22, as in CI and the Dockerfile.
+[tools]
+node = "22"
