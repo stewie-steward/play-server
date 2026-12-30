@@ -1,6 +1,6 @@
 {
   "name": "play-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Session server, hub and game host for browser games (lockstep relay)",
   "type": "module",
   "private": true,

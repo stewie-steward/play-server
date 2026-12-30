@@ -24,12 +24,33 @@
         "min": 2,
         "max": 2
       },
-      "mode": "coop"
+      "mode": "coop",
+      "options": [
+        {
+          "id": "difficulty",
+          "label": "Difficulty",
+          "values": [
+            [
+              "easy",
+              "Easy"
+            ],
+            [
+              "normal",
+              "Normal"
+            ],
+            [
+              "hard",
+              "Hard"
+            ]
+          ],
+          "def": "normal"
+        }
+      ]
     },
     {
       "id": "conquering-settlers",
       "name": "Conquering Settlers",
-      "description": "Build, trade and conquer, 2 to 8 players with teams",
+      "description": "Build, trade and conquer, 2 to 8 players in teams, computer players too",
       "repo": "stewie-steward/conquering-settlers",
       "ref": "main",
       "enabled": true,
@@ -37,7 +58,130 @@
         "min": 2,
         "max": 8
       },
-      "mode": "teams"
+      "mode": "teams",
+      "bots": true
+    },
+    {
+      "id": "card-skirmish",
+      "name": "Card Skirmish",
+      "description": "Card duel with samurai and dragons, 1 vs 1",
+      "repo": "stewie-steward/card-skirmish",
+      "ref": "main",
+      "enabled": true,
+      "players": {
+        "min": 2,
+        "max": 2
+      },
+      "mode": "versus",
+      "picks": [
+        {
+          "id": "deck",
+          "label": "Deck",
+          "values": [
+            [
+              "SE",
+              "Samurai"
+            ],
+            [
+              "CD",
+              "Dragon"
+            ],
+            [
+              "SA",
+              "Samurai, sky"
+            ],
+            [
+              "CA",
+              "Dragon, iron"
+            ]
+          ],
+          "def": "SE"
+        }
+      ]
+    },
+    {
+      "id": "cool-smash",
+      "name": "Cool Smash",
+      "description": "Samurai volleyball, 1 vs 1",
+      "repo": "stewie-steward/cool-smash",
+      "ref": "gh-pages",
+      "enabled": true,
+      "players": {
+        "min": 2,
+        "max": 2
+      },
+      "mode": "versus",
+      "startWait": 90,
+      "turnMs": 50,
+      "options": [
+        {
+          "id": "art",
+          "label": "Art",
+          "values": [
+            [
+              "classic",
+              "Classic"
+            ],
+            [
+              "katana",
+              "Katana"
+            ],
+            [
+              "archer",
+              "Archer"
+            ],
+            [
+              "three",
+              "Three Arts"
+            ]
+          ],
+          "def": "classic"
+        }
+      ]
+    },
+    {
+      "id": "continuous-steel",
+      "name": "Continuous Steel",
+      "description": "One factory, one war, up to 4 players together",
+      "repo": "stewie-steward/continuous-steel",
+      "ref": "gh-pages",
+      "enabled": true,
+      "players": {
+        "min": 2,
+        "max": 4
+      },
+      "mode": "coop",
+      "startWait": 90
+    },
+    {
+      "id": "clashing-shadows",
+      "name": "Clashing Shadows",
+      "description": "Real-time strategy, 2 to 8 players in teams, computer players too",
+      "repo": "stewie-steward/clashing-shadows",
+      "ref": "gh-pages",
+      "enabled": true,
+      "players": {
+        "min": 2,
+        "max": 8
+      },
+      "mode": "teams",
+      "startWait": 90,
+      "bots": true
+    },
+    {
+      "id": "consuming-shadows",
+      "name": "Consuming Shadows",
+      "description": "Hack and slay against the living dark, up to 4 players together",
+      "repo": "stewie-steward/consuming-shadows",
+      "ref": "gh-pages",
+      "enabled": true,
+      "players": {
+        "min": 2,
+        "max": 4
+      },
+      "mode": "coop",
+      "startWait": 90,
+      "turnMs": 50
     },
     {
       "id": "cultivation-secrets",

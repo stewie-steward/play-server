@@ -70,7 +70,10 @@
   function game(id) { return mp.games.filter(function (g) { return g.id === id; })[0]; }
   function mpGames() { return mp.games.filter(function (g) { return g.multiplayer; }); }
   function player(pid) { return (mp.room.players || []).filter(function (p) { return p.pid === pid; })[0] || { name: '?', short: '' }; }
-  function nameHtml(p) { return esc(p.name) + '<span class="pid">#' + esc(p.short) + '</span>'; }
+  function nameHtml(p) { return esc(p.name) + (p.short ? '<span class="pid">#' + esc(p.short) + '</span>' : ''); }
+  var LEVELS = [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']];
+  function choose(attr, values, cur, label) { return '<select ' + attr + ' aria-label="' + esc(label) + '">' + values.map(function (v) { return '<option value="' + esc(v[0]) + '"' + (String(cur) === String(v[0]) ? ' selected' : '') + '>' + esc(v[1]) + '</option>'; }).join('') + '</select>'; }
+  function labelOf(o, v) { var hit = o.values.filter(function (x) { return x[0] === v; })[0]; return hit ? hit[1] : v; }
   function myGroup() { var gs = mp.room.groups || []; for (var i = 0; i < gs.length; i++) for (var j = 0; j < gs[i].members.length; j++) if (gs[i].members[j].pid === mp.pid) return gs[i]; return null; }
   function sizeText(g) { return g.players.min === g.players.max ? g.players.min : g.players.min + '-' + g.players.max; }
   function gameOptions(sel) { return mpGames().map(function (g) { return '<option value="' + esc(g.id) + '"' + (g.id === sel ? ' selected' : '') + '>' + esc(g.name) + ' (' + sizeText(g) + ' players)</option>'; }).join(''); }
@@ -160,26 +163,30 @@
   function sessionCard(g, mine) {
     var def = game(g.game) || { name: g.game, players: { min: 1, max: 1 }, teams: false, mode: 'versus' };
     var isMine = mine && mine.id === g.id, isLeader = g.leader === mp.pid, me = g.members.filter(function (m) { return m.pid === mp.pid; })[0];
-    var playing = g.state === 'playing';
+    var playing = g.state === 'playing', teams = teamIdx(def).map(function (t) { return [t, 'Team ' + (t + 1)]; });
     var h = '<div class="card" data-gid="' + esc(g.id) + '"><div class="row"><b class="grow">' + esc(def.name) + '</b><span class="dim small">' + g.members.length + '/' + def.players.max + ' players (min ' + def.players.min + ')' + (def.teams ? ' | teams' : def.mode === 'coop' ? ' | co-op' : ' | versus') + '</span>' + (playing ? '<span class="pill">playing</span>' : '') + '</div>';
     g.members.forEach(function (m) {
-      var p = player(m.pid), lead = m.pid === g.leader;
+      var p = m.bot ? { name: m.name, short: '' } : player(m.pid), lead = m.pid === g.leader, self = m.pid === mp.pid, edit = isMine && !playing && (m.bot ? isLeader : self), at = m.bot ? ' data-bot="' + esc(m.pid) + '"' : '';
       h += '<div class="member' + (p.online === false ? ' off' : '') + '"><span class="grow">' + nameHtml(p) + (lead ? '<span class="pill">leader</span>' : '') + '</span>' +
-        (def.teams ? (isMine && m.pid === mp.pid && !playing ? '<select data-team>' + teamIdx(def).map(function (t) { return '<option value="' + t + '"' + (m.team === t ? ' selected' : '') + '>Team ' + (t + 1) + '</option>'; }).join('') + '</select>' : '<span class="pill">Team ' + (m.team + 1) + '</span>') : '') +
-        (lead ? '' : '<span class="' + (m.ready ? 'ok' : 'dim') + '">' + (m.ready ? 'ready' : 'not ready') + '</span>') +
-        (isMine && isLeader && m.pid !== mp.pid && !playing ? '<button class="sec" data-kick="' + esc(m.pid) + '" aria-label="Remove">x</button>' : '') + '</div>';
+        (def.picks || []).map(function (o) { var v = (m.pick || {})[o.id]; return edit ? choose('data-pick="' + esc(o.id) + '"' + at, o.values, v, o.label) : '<span class="pill">' + esc(labelOf(o, v)) + '</span>'; }).join('') +
+        (m.bot ? (edit ? choose('data-level' + at, LEVELS, m.bot, 'Strength') : '<span class="pill">' + esc(m.bot) + '</span>') : '') +
+        (def.teams ? (edit ? choose('data-team' + at, teams, m.team, 'Team') : '<span class="pill">Team ' + (m.team + 1) + '</span>') : '') +
+        (lead || m.bot ? '' : '<span class="' + (m.ready ? 'ok' : 'dim') + '">' + (m.ready ? 'ready' : 'not ready') + '</span>') +
+        (isMine && isLeader && !self && !playing ? '<button class="sec" data-kick="' + esc(m.pid) + '" aria-label="Remove">x</button>' : '') + '</div>';
     });
+    if ((def.options || []).length) h += '<div class="row small" style="margin-top:6px">' + def.options.map(function (o) { var v = (g.options || {})[o.id]; return '<label class="dim">' + esc(o.label) + ' ' + (isMine && isLeader && !playing ? choose('data-opt="' + esc(o.id) + '"', o.values, v, o.label) : '<b>' + esc(labelOf(o, v)) + '</b>') + '</label>'; }).join('') + '</div>';
     if (g.lastResult && !playing) h += '<div class="dim small">Last match finished.</div>';
     var hint = '';
     if (isMine && isLeader && !playing) {
       var wait = g.members.filter(function (m) { return m.pid !== g.leader && !m.ready; }).map(function (m) { return player(m.pid).name; });
-      if (g.members.length < def.players.min) hint = 'Needs ' + def.players.min + ' players, waiting for more to join.';
+      if (g.members.length < def.players.min) hint = 'Needs ' + def.players.min + ' players, waiting for more to join.' + (def.bots ? ' Or add a computer player.' : '');
+      else if (def.teams && g.members.every(function (m) { return m.team === g.members[0].team; })) hint = 'Everybody is on the same team. Choose another team for somebody' + (def.bots ? ' or add a computer player.' : '.');
       else if (wait.length) hint = 'Waiting for ' + wait.join(', ') + ' to be ready.';
     }
     h += '<div class="row" style="margin-top:8px">';
     if (!isMine && !playing) h += '<button data-joing>Join session</button>';
     if (isMine && !playing) {
-      if (isLeader) h += '<select data-game>' + gameOptions(g.game) + '</select><button data-start>Start</button>';
+      if (isLeader) h += '<select data-game>' + gameOptions(g.game) + '</select><button data-start>Start</button>' + (def.bots && g.members.length < def.players.max ? '<button class="sec" data-addbot>Add computer</button>' : '');
       else h += '<button data-ready>' + (me && me.ready ? 'Not ready' : 'Ready') + '</button>';
       h += '<button class="sec" data-leaveg>Leave session</button>';
     }
@@ -208,8 +215,21 @@
       on('[data-start]', function () { mp.start(); });
       on('[data-goto]', function () { var g = mp.room.groups.filter(function (x) { return x.id === gid; })[0]; location.href = '/' + g.game + '/?mp=' + g.matchId; });
       var sg = c.querySelector('[data-game]'); if (sg) sg.onchange = function () { mp.setGame(sg.value); };
-      var st = c.querySelector('[data-team]'); if (st) st.onchange = function () { mp.setTeam(parseInt(st.value, 10)); };
-      Array.prototype.forEach.call(c.querySelectorAll('[data-kick]'), function (k) { k.onclick = function () { mp.kick(k.getAttribute('data-kick')); }; });
+      var each = function (sel, fn) { Array.prototype.forEach.call(c.querySelectorAll(sel), fn); };
+      var one = function (k, v) { var o = {}; o[k] = v; return o; };
+      each('[data-team]', function (s) { var bot = s.getAttribute('data-bot'); s.onchange = function () { var t = parseInt(s.value, 10); if (bot) mp.bot({ id: bot, team: t }); else mp.setTeam(t); }; });
+      each('[data-level]', function (s) { s.onchange = function () { mp.bot({ id: s.getAttribute('data-bot'), level: s.value }); }; });
+      each('[data-pick]', function (s) { var bot = s.getAttribute('data-bot'); s.onchange = function () { var o = one(s.getAttribute('data-pick'), s.value); if (bot) mp.bot({ id: bot, pick: o }); else mp.pick(o); }; });
+      each('[data-opt]', function (s) { s.onchange = function () { mp.setOptions(one(s.getAttribute('data-opt'), s.value)); }; });
+      each('[data-kick]', function (k) { k.onclick = function () { var id = k.getAttribute('data-kick'); if (id.indexOf('bot:') === 0) mp.bot({ id: id, remove: true }); else mp.kick(id); }; });
+      on('[data-addbot]', function () {        // the first computer goes to an empty team, the next ones to the smallest team without people
+        var g = mp.room.groups.filter(function (x) { return x.id === gid; })[0], n = [], i;
+        for (i = 0; i < 8; i++) n.push({ t: i, all: 0, people: 0 });
+        g.members.forEach(function (m) { n[m.team].all++; if (!m.bot) n[m.team].people++; });
+        var free = n.slice(0, 2).filter(function (x) { return !x.people; }); if (!free.length) free = n.slice(0, 2);
+        free.sort(function (a, b) { return a.all - b.all || a.t - b.t; });
+        mp.bot({ add: true, team: free[0].t });
+      });
     });
   }
 

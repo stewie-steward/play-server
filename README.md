@@ -8,6 +8,8 @@ One small container that runs three things on a single origin:
 
 Because hub, games and WebSocket share one origin, every page shares the same `localStorage` (player id and name) and there is no CORS to configure.
 
+**You came here from the Host button of a game?** The games on GitHub Pages have no server behind them, so they cannot connect players. Run this one (see Quick start, or the container under Deploying), open its address in the browser and send your friends the room code: Host and Join in the games' menus then lead into its lobby.
+
 ## Quick start
 
 ```sh
@@ -44,9 +46,14 @@ Without a config file the bundled `games.default.json` is used. Games are fetche
 | `enabled` | `false` hides the game from the hub and from the URL space. |
 | `players.min/max` | The hub refuses to start a game session outside this range (max 16). |
 | `multiplayer` | Optional. Left out, the server detects it: a game whose `index.html` loads `mp.v1.js` can be played in a game session, any other game is served as before but listed as "single player only" (otherwise every player would get a separate game). `true` / `false` overrides the detection. |
+| `options` | What the leader chooses for the session, a list of `{ "id", "label", "values": [["easy","Easy"],["hard","Hard"]], "def": "easy" }` (at most 8). The game gets it as `match.state.options`. |
+| `picks` | The same kind of list, but every player chooses for themselves (deck, hero, army). The game gets it as `match.state.players[i].pick`. |
+| `bots` | `true`: the leader may fill seats with computer players (easy, normal, hard). They count as players; the game's own simulation plays them on every client (`players[i].bot`). |
+| `turnMs` | Length of a turn, `100` (default) or `50` for action games. |
+| `startWait` | Seconds a match waits for slow pages after the first player is there (default 15; games with a big download need more). |
 | `mode` | `versus`: every player is a team of their own. `coop`: everybody on one team. `teams`: players pick a team in the game session (at least two teams needed to start). |
 
-The game's `index.html` must be at the repo root and must use relative paths. Reload after editing the file with `kill -HUP <pid>` (or `docker kill -s HUP <container>`), or just restart.
+The game's `index.html` must be at the repo root of `ref` and must use relative paths (Godot web builds: `ref` is the branch with the build; their `.wasm` and `.pck` files are served compressed). Reload after editing the file with `kill -HUP <pid>` (or `docker kill -s HUP <container>`), or just restart.
 
 ## Deploying (Docker Swarm)
 
@@ -88,9 +95,9 @@ A game page loads `/mp.v1.js` (only when opened with `?mp=`, so the same page st
 ```js
 const mp = new MP.Client();
 await mp.connect();
-const st = await mp.joinMatch(MP.launchId());   // { seed, players:[{slot,name,team}], you, options, turn, log }
+const st = await mp.joinMatch(MP.launchId());   // { seed, players:[{slot,name,team,pick,bot}], you, options, turn, turnMs, log }
 const drv = mp.driver({
-  ticksPerTurn: 6,                  // sim ticks per 100 ms server turn (60 Hz sim -> 6)
+  ticksPerTurn: 6,                  // sim ticks per server turn (100 ms, 60 Hz sim -> 6); pump() spreads them evenly over the turn
   init(st) { /* build the sim from st.seed and st.players */ },
   applyInput(slot, data, turn) { /* sim.act(slot, data) */ },
   tick() { /* sim.step() */ },
@@ -105,7 +112,7 @@ Rules for the sim: seeded RNG only, no wall-clock, no `Math.pow/hypot/sin/cos` i
 
 ### Wire protocol (JSON text frames, max 4 KB)
 
-Client to server: `hello`, `name`, `room.create|join|leave`, `chat`, `group.create|join|leave|ready|team|game|options|kick|start` ("group" is the wire name of a game session, kept so `mp.v1.js` stays compatible), `match.join|input|hash|end`, `ping`.
+Client to server: `hello`, `name`, `room.create|join|leave`, `chat`, `group.create|join|leave|ready|team|pick|game|options|bot|kick|start` ("group" is the wire name of a game session, kept so `mp.v1.js` stays compatible), `match.join|input|hash|end`, `ping`.
 Server to client: `welcome`, `room` (full snapshot, sent on every change), `chat.history` (when entering a room) and `chat` (one new line, `{m:{id,t,pid,name,text,sys}}`), `launch`, `match.state`, `match.start`, `turn` (every 100 ms once started and while somebody is connected), `match.presence`, `match.ended`, `desync`, `error`, `kicked`, `server.shutdown`, `pong`.
 
 ## Device check

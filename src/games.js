@@ -2,10 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import zlib from 'node:zlib';
 import { resolveDir } from './config.js';
 import { log } from './util.js';
 
 const MAX_ARCHIVE = 60 * 1024 * 1024;
+const COMPRESS = /\.(wasm|pck)$/;      // a Godot web build is 32 MB and more, a good third of that compressed
 
 /**
  * Keeps one directory per enabled game under `cacheDir/<id>/` (atomic swap, last good copy stays on failure).
@@ -77,12 +80,22 @@ export class GameStore {
       fs.rmSync(old, { recursive: true, force: true });
       this.status[g.id] = { ok: true, ref: g.ref, source: g.repo, fetchedAt: Date.now() };
       log(`game ${g.id}: fetched ${g.repo}@${g.ref}`);
+      compress(final).catch((e) => log(`game ${g.id}: not compressed (${e.message})`));   // not awaited: the plain file is served until the copy is there
     } catch (e) {
       fs.rmSync(tmp, { recursive: true, force: true });
       const keep = this.isAvailable(g.id);
       this.status[g.id] = { ok: keep, stale: keep, error: String(e.message || e), source: g.repo, fetchedAt: this.status[g.id]?.fetchedAt };
       log(`game ${g.id}: fetch failed (${e.message})${keep ? ', serving last good copy' : ''}`);
     }
+  }
+}
+
+async function compress(dir) {
+  for (const f of fs.readdirSync(dir)) {
+    if (!COMPRESS.test(f)) continue;
+    const from = path.join(dir, f), tmp = from + '.gz.tmp';
+    await pipeline(fs.createReadStream(from), zlib.createGzip({ level: 6 }), fs.createWriteStream(tmp));
+    fs.renameSync(tmp, from + '.gz');
   }
 }
 

@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
+import { chosen } from './config.js';
 import { randomCode, normCode, randomId, randomSeed, sanitizeName, sanitizeChat, Bucket, log } from './util.js';
 
-export const TURN_MS = 100;
+export const TURN_MS = 100;              // default length of a turn; a game can ask for 50
+const BEAT_MS = 50;                      // the clock behind all matches
 const ROOM_CAP = 16;
 const GROUPS_PER_ROOM = 8;
 const MAX_ROOMS = 300;
@@ -13,7 +15,7 @@ const MATCH_ABANDONED_MS = 30 * 60_000;
 const MATCH_MAX_MS = 4 * 3600_000;
 const MAX_TEAMS = 8;
 const CHAT_KEEP = 50;
-const START_WAIT_MS = 15_000;   // a match waits this long for slow pages, then starts without them
+const BOT_LEVELS = ['easy', 'normal', 'hard'];
 const PID_RE = /^[0-9a-f]{16}$/;
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 
@@ -31,8 +33,9 @@ export class Hub {
     this.ipFails = new Map();   // ip -> Bucket (wrong room codes)
     this.dirty = new Set();
     this.shuttingDown = false;
-    this.startWaitMs = START_WAIT_MS;
-    this.turnTimer = setInterval(() => this.tick(), TURN_MS);
+    this.startWaitMs = 0;       // tests: overrides the wait of every game
+    this.beat = 0;
+    this.turnTimer = setInterval(() => this.tick(), BEAT_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5000);
     this.turnTimer.unref(); this.sweepTimer.unref();
   }
@@ -68,7 +71,7 @@ export class Hub {
     p.ws = ws;
     p.offlineSince = 0;
     p.lastSeen = Date.now();
-    const ctx = { player: p, ip, bucket: new Bucket(40, 25), matchId: null };
+    const ctx = { player: p, ip, bucket: new Bucket(40, 25), matchBucket: new Bucket(120, 60), matchId: null };
     ws.ctx = ctx;
     const room = p.room && this.rooms.get(p.room);
     const out = { type: 'welcome', pid: p.pid, short: p.short, name: p.name, serverTime: Date.now(), turnMs: TURN_MS, games: this.publicGames() };
@@ -89,7 +92,7 @@ export class Hub {
 
   publicGames() {
     return this.store.games.filter((g) => g.enabled && this.store.isAvailable(g.id)).map((g) => ({
-      id: g.id, name: g.name, description: g.description, players: g.players, mode: g.mode, teams: g.teams, url: `/${g.id}/`, multiplayer: this.store.supportsMp(g.id),
+      id: g.id, name: g.name, description: g.description, players: g.players, mode: g.mode, teams: g.teams, options: g.options, picks: g.picks, bots: g.bots, url: `/${g.id}/`, multiplayer: this.store.supportsMp(g.id),
     }));
   }
 
@@ -115,8 +118,9 @@ export class Hub {
     if (!ctx) return;
     const p = ctx.player;
     p.lastSeen = Date.now();
-    if (!ctx.bucket.take()) return err(ws, 'rate_limited', 'too many messages');
     const t = msg.type;
+    const inMatch = t === 'match.input' || t === 'match.hash';      // an action game sends one input per turn: a lost one would be a stuck key
+    if (!(inMatch ? ctx.matchBucket : ctx.bucket).take()) return err(ws, 'rate_limited', 'too many messages', t);
     switch (t) {
       case 'ping': return send(ws, { type: 'pong', t: msg.t, serverTime: Date.now() });
       case 'name': {
@@ -141,17 +145,23 @@ export class Hub {
         if (tm < 0 || tm >= MAX_TEAMS) return err(ws, 'bad_request', 'bad team', t);
         m.team = tm; m.ready = m.pid === g.leader;
       });
+      case 'group.pick': return this.groupMut(ctx, (room, g, m) => { m.pick = chosen(this.gameOf(g)?.picks, { ...m.pick, ...cleanOptions(msg.pick) }); });
+      case 'group.bot': return this.groupLeader(ctx, (room, g) => this.groupBot(ws, g, msg, t));
       case 'group.game': return this.groupLeader(ctx, (room, g) => {
         const def = this.sessionGame(msg.game);
         if (!def) return err(ws, 'bad_game', 'game not available for multiplayer', t);
         if (g.members.length > def.players.max) return err(ws, 'too_many', `${def.name} allows at most ${def.players.max} players`, t);
-        g.game = def.id; g.options = {};
+        g.game = def.id; g.options = chosen(def.options, null);
+        for (const m of g.members) m.pick = chosen(def.picks, null);
+        if (!def.bots) g.members = g.members.filter((m) => !m.bot);
+        if (!def.teams) for (const m of g.members) m.team = 0;
         this.resetReady(g);
       });
       case 'group.options': return this.groupLeader(ctx, (room, g) => {
         const o = cleanOptions(msg.options);
         if (!o) return err(ws, 'bad_request', 'options must be a small flat object', t);
-        g.options = o;
+        const list = this.gameOf(g)?.options || [];
+        g.options = list.length ? chosen(list, { ...g.options, ...o }) : o;      // a game without a list takes any small object
         this.resetReady(g);
       });
       case 'group.kick': return this.groupLeader(ctx, (room, g) => {
@@ -235,8 +245,8 @@ export class Hub {
   // ---------- groups ----------
 
   newGroup(room, p, def) {
-    const g = { id: randomId(3), game: def.id, leader: p.pid, state: 'lobby', matchId: null, options: {}, members: [], lastResult: null };
-    g.members.push({ pid: p.pid, ready: true, team: 0 });
+    const g = { id: randomId(3), game: def.id, leader: p.pid, state: 'lobby', matchId: null, options: chosen(def.options, null), members: [], lastResult: null, botSeq: 0 };
+    g.members.push({ pid: p.pid, ready: true, team: 0, pick: chosen(def.picks, null) });
     room.groups.set(g.id, g);
     return g;
   }
@@ -264,8 +274,26 @@ export class Hub {
     if (g.members.length >= def.players.max) return err(p.ws, 'group_full', `${def.name} allows at most ${def.players.max} players`, 'group.join');
     const old = this.groupOf(room, p.pid);
     if (old) { if (old.state === 'playing') return err(p.ws, 'in_match', 'your game session is playing', 'group.join'); this.removeFromGroup(room, p); }
-    g.members.push({ pid: p.pid, ready: false, team: this.defaultTeam(g) });
+    g.members.push({ pid: p.pid, ready: false, team: def.teams ? this.defaultTeam(g) : 0, pick: chosen(def.picks, null) });
     this.markDirty(room);
+  }
+
+  /** Computer seats: { add:true, team, level } | { id, team, level } | { id, remove:true }. Only for games with `bots`. */
+  groupBot(ws, g, msg, ref) {
+    const def = this.gameOf(g);
+    if (!def || !def.bots) return err(ws, 'bad_request', 'this game has no computer players', ref);
+    const level = BOT_LEVELS.includes(msg.level) ? msg.level : null, team = Number.isInteger(msg.team) && msg.team >= 0 && msg.team < MAX_TEAMS ? msg.team : null;
+    if (msg.add) {
+      if (g.members.length >= def.players.max) return err(ws, 'group_full', `${def.name} allows at most ${def.players.max} players`, ref);
+      g.botSeq = (g.botSeq || 0) + 1;
+      g.members.push({ pid: 'bot:' + g.botSeq, bot: level || 'normal', name: 'Computer ' + g.botSeq, ready: true, team: def.teams ? team ?? this.defaultTeam(g) : 0, pick: chosen(def.picks, null) });
+    } else {
+      const m = g.members.find((x) => x.bot && x.pid === msg.id);
+      if (!m) return;
+      if (msg.remove) g.members = g.members.filter((x) => x !== m);
+      else { if (level) m.bot = level; if (team != null && def.teams) m.team = team; if (msg.pick) m.pick = chosen(def.picks, { ...m.pick, ...cleanOptions(msg.pick) }); }
+    }
+    this.resetReady(g);
   }
 
   defaultTeam(g) {
@@ -289,11 +317,12 @@ export class Hub {
     const g = this.groupOf(room, p.pid);
     if (!g) return;
     g.members = g.members.filter((m) => m.pid !== p.pid);
-    if (!g.members.length) {
+    const next = g.members.find((m) => !m.bot);
+    if (!next) {
       room.groups.delete(g.id);
     } else if (g.leader === p.pid) {
-      g.leader = g.members[0].pid;
-      g.members[0].ready = true;
+      g.leader = next.pid;
+      next.ready = true;
     }
     this.markDirty(room);
   }
@@ -330,18 +359,20 @@ export class Hub {
     if (n < def.players.min) return err(p.ws, 'too_few', `${def.name} needs at least ${def.players.min} players`, ref);
     if (n > def.players.max) return err(p.ws, 'too_many', `${def.name} allows at most ${def.players.max} players`, ref);
     for (const m of g.members) {
+      if (m.bot) continue;
       const mp = this.players.get(m.pid);
       if (!mp.ws) return err(p.ws, 'offline', `${mp.name} is offline`, ref);
       if (!m.ready && m.pid !== g.leader) return err(p.ws, 'not_ready', `${mp.name} is not ready`, ref);
     }
     if (def.mode === 'teams' && new Set(g.members.map((m) => m.team)).size < 2) return err(p.ws, 'one_team', 'need at least two teams', ref);
     const players = g.members.map((m, slot) => {
-      const mp = this.players.get(m.pid);
-      return { slot, pid: m.pid, short: mp.short, name: mp.name, team: def.mode === 'versus' ? slot : def.mode === 'coop' ? 0 : m.team };
+      const mp = m.bot ? { short: '', name: m.name } : this.players.get(m.pid);
+      return { slot, pid: m.pid, short: mp.short, name: mp.name, team: def.mode === 'versus' ? slot : def.mode === 'coop' ? 0 : m.team, pick: chosen(def.picks, m.pick), bot: m.bot || null };
     });
     const mid = randomId(6);
     const match = {
       id: mid, roomCode: room.code, groupId: g.id, game: def.id, seed: randomSeed(), options: { ...g.options }, players,
+      turnMs: def.turnMs, startWaitMs: def.startWait * 1000, people: players.filter((x) => !x.bot).length,
       turn: 0, log: {}, pending: [], joined: new Set(), spectators: new Set(), hashes: new Map(), desynced: new Set(),
       started: false, everJoined: new Set(), firstJoinAt: 0,
       ended: false, result: null, startedAt: Date.now(), endedAt: 0, lastJoined: Date.now(),
@@ -349,7 +380,7 @@ export class Hub {
     this.matches.set(mid, match);
     g.state = 'playing'; g.matchId = mid; g.lastResult = null;
     log(`match ${mid} (${def.id}) started in room ${room.code} with ${n} players`);
-    for (const pl of players) send(this.players.get(pl.pid).ws, { type: 'launch', mid, game: def.id, url: `/${def.id}/?mp=${mid}` });
+    for (const pl of players) if (!pl.bot) send(this.players.get(pl.pid).ws, { type: 'launch', mid, game: def.id, url: `/${def.id}/?mp=${mid}` });
     const lp = this.players.get(g.leader);
     this.chatPush(room, { sys: true, text: `${lp ? lp.name : 'The leader'} started ${def.name} (${players.map((x) => x.name).join(def.mode === 'versus' ? ' vs ' : ', ')})` });
     this.markDirty(room);
@@ -358,7 +389,7 @@ export class Hub {
   // ---------- chat ----------
 
   /** The leader is always ready; changing the game or its options un-readies everybody else. */
-  resetReady(g) { for (const m of g.members) m.ready = m.pid === g.leader; }
+  resetReady(g) { for (const m of g.members) m.ready = !!m.bot || m.pid === g.leader; }
 
   sendChatHistory(p, room) { if (p.ws) send(p.ws, { type: 'chat.history', msgs: room.chat }); }
 
@@ -399,7 +430,7 @@ export class Hub {
       players: [...room.members].map((pid) => { const q = this.players.get(pid); return { pid, short: q.short, name: q.name, online: !!q.ws }; }),
       groups: [...room.groups.values()].map((g) => ({
         id: g.id, game: g.game, leader: g.leader, state: g.state, matchId: g.matchId, options: g.options, lastResult: g.lastResult,
-        members: g.members.map((m) => ({ pid: m.pid, ready: m.ready, team: m.team })),
+        members: g.members.map((m) => ({ pid: m.pid, ready: m.ready, team: m.team, pick: m.pick, ...(m.bot ? { bot: m.bot, name: m.name } : {}) })),
       })),
     };
   }
@@ -424,16 +455,16 @@ export class Hub {
     if (me) { match.everJoined.add(p.pid); if (!match.firstJoinAt) match.firstJoinAt = Date.now(); }
     send(p.ws, {
       type: 'match.state', mid: match.id, game: match.game, seed: match.seed, options: match.options, players: match.players,
-      you: slot, turn: match.turn, log: match.log, turnMs: TURN_MS, started: match.started, ended: match.ended, result: match.result,
+      you: slot, turn: match.turn, log: match.log, turnMs: match.turnMs, started: match.started, ended: match.ended, result: match.result,
       online: match.players.filter((x) => match.joined.has(x.pid)).map((x) => x.slot),
     });
     this.matchPresence(match.id, p);
-    if (!match.started && match.everJoined.size === match.players.length) this.startMatch(match);
+    if (!match.started && match.everJoined.size === match.people) this.startMatch(match);
   }
 
   startMatch(match) {
     match.started = true;
-    this.matchBroadcast(match, { type: 'match.start', turn: match.turn, late: match.players.filter((x) => !match.everJoined.has(x.pid)).map((x) => x.slot) });
+    this.matchBroadcast(match, { type: 'match.start', turn: match.turn, late: match.players.filter((x) => !x.bot && !match.everJoined.has(x.pid)).map((x) => x.slot) });
     log(`match ${match.id} clock started`);
   }
 
@@ -514,11 +545,12 @@ export class Hub {
   }
 
   tick() {
+    this.beat++;
     for (const match of this.matches.values()) {
-      if (match.ended) continue;
+      if (match.ended || (this.beat * BEAT_MS) % match.turnMs) continue;
       if (!match.started) {
         // hold turn 0 until every seat has loaded the page once, or the wait is over
-        if (match.firstJoinAt && Date.now() - match.firstJoinAt > this.startWaitMs) this.startMatch(match); else continue;
+        if (match.firstJoinAt && Date.now() - match.firstJoinAt > (this.startWaitMs || match.startWaitMs)) this.startMatch(match); else continue;
       }
       if (!match.joined.size && !match.spectators.size) continue; // clock only runs while somebody watches
       const n = match.turn++;

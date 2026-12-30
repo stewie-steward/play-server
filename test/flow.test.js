@@ -93,8 +93,11 @@ test('room, group, ready/size rules, launch, lockstep turns', async () => {
     const tb = await gb.wait((m) => m.type === 'turn' && m.n === t.n);
     assert.deepEqual(t, tb);
     assert.equal(t.n, 0);                       // the early input is part of turn 0, nothing ran before
-    assert.equal(t.i.length, 3);
-    assert.deepEqual(t.i.map((x) => x[0]).sort(), [0, 0, 1]);
+    assert.deepEqual(t.i[0], [0, { x: 0 }]);
+    // the other two may have come just after the first turn went out
+    const inputs = () => ga.msgs.filter((m) => m.type === 'turn').flatMap((m) => m.i);
+    for (let i = 0; i < 40 && inputs().length < 3; i++) await sleep(25);
+    assert.deepEqual(inputs().map((x) => x[0]).sort(), [0, 0, 1]);
     // turn numbers are gapless and ~10/s
     await sleep(500);
     const ns = ga.msgs.filter((m) => m.type === 'turn').map((m) => m.n);

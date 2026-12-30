@@ -7,6 +7,7 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
   '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8',
   '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.woff': 'font/woff', '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm', '.pck': 'application/octet-stream',
 };
 
 const SEC = {
@@ -29,8 +30,13 @@ export function serveFile(req, res, root, rel) {
   if (st.isDirectory()) { file = path.join(file, 'index.html'); try { st = fs.statSync(file); } catch { return notFound(res); } }
   const type = MIME[path.extname(file).toLowerCase()];
   if (!type) return notFound(res);
-  const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  let etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  // big files of a fetched game have a compressed copy next to them (games.js, compress)
+  let gz = null;
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) { try { gz = fs.statSync(file + '.gz'); } catch {} }
+  if (gz) { file += '.gz'; st = gz; etag = etag.replace(/"$/, '-gz"'); }
   const headers = { ...SEC, 'content-type': type, etag, 'cache-control': 'no-cache', 'last-modified': st.mtime.toUTCString() };
+  if (gz) { headers['content-encoding'] = 'gzip'; headers.vary = 'accept-encoding'; }
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return true; }
   res.writeHead(200, { ...headers, 'content-length': st.size });
   if (req.method === 'HEAD') { res.end(); return true; }

@@ -132,6 +132,10 @@
   Client.prototype.setTeam = function (t) { return this.send({ type: 'group.team', team: t }); };
   Client.prototype.setGame = function (g) { return this.send({ type: 'group.game', game: g }); };
   Client.prototype.setOptions = function (o) { return this.send({ type: 'group.options', options: o }); };
+  /** Own choices (the game's `picks`, for example {deck:'CD'}). */
+  Client.prototype.pick = function (o) { return this.send({ type: 'group.pick', pick: o }); };
+  /** Computer seats, leader only: bot({add:true, team, level}), bot({id, team, level, pick}), bot({id, remove:true}). */
+  Client.prototype.bot = function (o) { return this.send(Object.assign({}, o, { type: 'group.bot' })); };
   Client.prototype.kick = function (pid) { return this.send({ type: 'group.kick', pid: pid }); };
   Client.prototype.start = function () { return this.send({ type: 'group.start' }); };
 
@@ -160,7 +164,8 @@
 
   /**
    * Lockstep driver. Turns arrive every turnMs from the server; each turn applies its inputs (in order) and then
-   * runs ticksPerTurn sim ticks. pump(dtMs) paces that against real time, catches up fast after a reconnect.
+   * runs ticksPerTurn sim ticks. pump(dtMs) spreads those ticks evenly over the turn, so that things move smoothly although the
+   * server only speaks every turnMs, and catches up fast after a reconnect. The hash is taken after the last tick of a turn.
    * opts: { ticksPerTurn, init(state), applyInput(slot, data, turn), tick(), hash() -> string, hashEvery (turns, default 50), onReady() }
    */
   Client.prototype.driver = function (opts) {
@@ -173,11 +178,12 @@
   function Driver(client, o) {
     this.c = client; this.o = o; this.hashEvery = o.hashEvery || 50;
     this.queue = []; this.next = 0; this.acc = 0; this.ready = false; this.desync = null; this.ended = null; this.turnsRun = 0;
+    this.cur = null; this.done = 0;      // the turn that is being played and how many of its ticks have run
     var self = this;
     client.on('desync', function (m) { self.desync = m; if (o.onDesync) o.onDesync(m); });
   }
   Driver.prototype._state = function (st) {
-    this.queue = []; this.next = 0; this.acc = 0; this.ready = false; this.state = st; this.turnsRun = 0;
+    this.queue = []; this.next = 0; this.acc = 0; this.ready = false; this.state = st; this.turnsRun = 0; this.cur = null; this.done = 0;
     this.ended = st.ended ? { result: st.result } : null;
     this.o.init(st);
     for (var n = 0; n < st.turn; n++) this.queue.push({ n: n, i: st.log[n] || [] });
@@ -190,24 +196,37 @@
     if (m.n > this.next) { this.c._rejoin(); return; } // gap: resync from the log
     this.queue.push({ n: m.n, i: m.i }); this.next = m.n + 1;
   };
-  Driver.prototype._run = function (t) {
-    for (var k = 0; k < t.i.length; k++) this.o.applyInput(t.i[k][0], t.i[k][1], t.n);
-    for (var j = 0; j < this.o.ticksPerTurn; j++) this.o.tick();
-    this.turnsRun++;
-    if (this.o.hash && t.n % this.hashEvery === this.hashEvery - 1 && this.state.you >= 0) this.c.hash(t.n, this.o.hash());
+  /** One tick. False if there is no turn to play. */
+  Driver.prototype._step = function () {
+    if (!this.cur) {
+      if (!this.queue.length) return false;
+      var t = this.cur = this.queue.shift(); this.done = 0;
+      for (var k = 0; k < t.i.length; k++) this.o.applyInput(t.i[k][0], t.i[k][1], t.n);
+    }
+    this.o.tick();
+    if (++this.done >= this.o.ticksPerTurn) {
+      var n = this.cur.n; this.cur = null; this.turnsRun++;
+      if (this.o.hash && n % this.hashEvery === this.hashEvery - 1 && this.state.you >= 0) this.c.hash(n, this.o.hash());
+    }
+    return true;
   };
   /** Number of queued turns not yet run. */
   Driver.prototype.backlog = function () { return this.queue.length; };
+  /** How far the clock is between two ticks, 0..1: for drawing things between their last two places. */
+  Driver.prototype.alpha = function () { var ms = this.state ? this.state.turnMs / this.o.ticksPerTurn : 1; return Math.min(1, this.acc / ms); };
+  /** Runs what is due. Returns the number of ticks. */
   Driver.prototype.pump = function (dtMs) {
     if (!this.state) return 0;
-    var turnMs = this.state.turnMs, ran = 0;
-    if (this.queue.length > 30) { // fast-forward (reconnect / background tab): up to 200 turns per frame
-      for (var q = 0; q < 200 && this.queue.length > 8; q++) { this._run(this.queue.shift()); ran++; }
+    var turnMs = this.state.turnMs, per = this.o.ticksPerTurn, ran = 0;
+    if (this.queue.length * turnMs > 3000) { // fast-forward (reconnect / background tab), as much as fits into about 60 ms, so that the page stays alive
+      var t0 = Date.now();
+      while (this.queue.length * turnMs > 800 && (Date.now() - t0 < 60 || ran < per)) { this._step(); ran++; }
+      this.acc = 0;
     } else {
-      var speed = this.queue.length > 3 ? 2 : 1, step = turnMs / speed;
+      var late = this.queue.length * turnMs, step = turnMs / per / (late > 800 ? 3 : late > 300 ? 2 : late > 150 ? 1.1 : 1);
       this.acc += dtMs;
-      while (this.queue.length && this.acc >= step) { this.acc -= step; this._run(this.queue.shift()); ran++; }
-      if (!this.queue.length && this.acc > turnMs) this.acc = turnMs; // stalled waiting for the server, do not bank time
+      while (this.acc >= step && this._step()) { this.acc -= step; ran++; }
+      if (this.acc > step) this.acc = step; // stalled waiting for the server, do not bank time
     }
     if (!this.ready && this.queue.length <= 3) { this.ready = true; if (this.o.onReady) this.o.onReady(); }
     return ran;
