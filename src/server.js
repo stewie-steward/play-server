@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { loadGames } from './config.js';
+import { loadGames, librarySource } from './config.js';
 import { GameStore } from './games.js';
 import { Hub } from './hub.js';
 import { serveFile, notFound } from './static.js';
@@ -35,15 +35,19 @@ export async function start(o = {}) {
     if (!secret) { secret = crypto.randomBytes(32).toString('hex'); try { fs.writeFileSync(f, secret, { mode: 0o600 }); } catch {} }
   }
 
-  const store = new GameStore({
-    appDir: APP_DIR, cacheDir: path.join(dataDir, 'games'),
+  const source = {
+    appDir: APP_DIR,
     archiveUrl: o.archiveUrl ?? process.env.GAME_ARCHIVE_URL, token: o.githubToken ?? process.env.GITHUB_TOKEN,
-  });
+  };
+  const store = new GameStore({ ...source, cacheDir: path.join(dataDir, 'games') });
+  // the game library is fetched like a game, into its own cache; the hub works without it
+  const library = librarySource(o.library ?? process.env.GAME_LIBRARY);
+  const libraryStore = new GameStore({ ...source, cacheDir: path.join(dataDir, 'library') });
   const fallback = path.join(APP_DIR, 'games.default.json');
   const reloadGames = async () => {
     const { file, games } = loadGames(gamesFile, fallback);
     log(`games config: ${file} (${games.filter((g) => g.enabled).map((g) => g.id).join(', ') || 'none enabled'})`);
-    await store.sync(games);
+    await Promise.all([store.sync(games), libraryStore.sync(library ? [library] : [])]);
   };
   await reloadGames();
   const hub = new Hub({ secret, store });
@@ -97,6 +101,12 @@ export async function start(o = {}) {
     if (pathname.startsWith('/api/room/')) {
       const info = hub.roomInfo(decodeURIComponent(pathname.slice(10)));
       return info ? json(res, 200, info) : json(res, 404, { error: 'no_room' });
+    }
+    if (pathname === '/library' || pathname.startsWith('/library/')) {
+      const root = libraryStore.rootOf('library');
+      if (!root) return notFound(res);
+      if (pathname === '/library') { res.writeHead(301, { location: '/library/' }); return res.end(); }
+      return serveFile(req, res, root, pathname.slice(8));
     }
     // /<gameid>/...
     const m = /^\/([a-z0-9][a-z0-9-]*)(\/.*)?$/.exec(pathname);

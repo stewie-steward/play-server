@@ -44,7 +44,7 @@ export function validateGames(raw) {
   for (const g of list) {
     if (!g || typeof g !== 'object') throw new Error('games.json: entry is not an object');
     if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(g.id || '')) throw new Error(`games.json: bad id ${JSON.stringify(g.id)} (a-z, 0-9, -)`);
-    if (['api', 'health', 'ws', 'vendor', 'admin'].includes(g.id)) throw new Error(`games.json: id "${g.id}" is reserved`);
+    if (['api', 'health', 'ws', 'vendor', 'admin', 'library'].includes(g.id)) throw new Error(`games.json: id "${g.id}" is reserved`);
     if (seen.has(g.id)) throw new Error(`games.json: duplicate id ${g.id}`);
     seen.add(g.id);
     const mode = g.mode || 'versus';
@@ -85,4 +85,17 @@ export function loadGames(file, fallback) {
   throw new Error('no games.json found');
 }
 
-export const resolveDir = (appDir, d) => (path.isAbsolute(d) ? d : path.join(appDir, d));
+/**
+ * Where the game library comes from (its pages are the Games and Visuals tabs of the hub):
+ * `owner/name[@ref]` on GitHub, a local folder (starts with . or /), or `off`.
+ */
+export function librarySource(v) {
+  const s = String(v || 'stewie-steward/game-library').trim();
+  if (s === 'off') return null;
+  if (s.startsWith('.') || s.startsWith('/')) return { id: 'library', enabled: true, dir: s };
+  const m = /^([\w.-]+\/[\w.-]+)(?:@([\w./-]{1,80}))?$/.exec(s);
+  if (!m) throw new Error('GAME_LIBRARY: owner/name[@ref], a folder, or off');
+  return { id: 'library', enabled: true, repo: m[1], ref: m[2] || 'main', dir: null };
+}
+
+export const resolveDir = (appDir, d) => path.resolve(appDir, d);   // normalised: the file server compares paths as text

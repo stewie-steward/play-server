@@ -31,7 +31,7 @@ export async function boot(extra = {}) {
   const root = tmp();
   const cfg = path.join(root, 'games.json');
   fs.writeFileSync(cfg, JSON.stringify(extra.games || DEFAULT_GAMES(root)));
-  const app = await start({ port: 0, host: '127.0.0.1', dataDir: path.join(root, 'data'), gamesConfig: cfg, secret: 'test-secret', ...extra.opts });
+  const app = await start({ port: 0, host: '127.0.0.1', dataDir: path.join(root, 'data'), gamesConfig: cfg, secret: 'test-secret', library: 'off', ...extra.opts });
   app.root = root;
   app.url = `http://127.0.0.1:${app.port}`;
   app.wsUrl = `ws://127.0.0.1:${app.port}/ws`;

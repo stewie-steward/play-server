@@ -91,10 +91,35 @@ test('fetcher: downloads a tarball, serves it, keeps last good copy when the sou
   } finally { await app.close(); srv.close(); }
 });
 
+test('the game library is served under /library/, from a folder or a repo, and the hub works without it', async () => {
+  const dir = tmp('play-lib-');
+  fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><title>lib</title>');
+  fs.writeFileSync(path.join(dir, 'games.js'), 'const GAMES = [];');
+  fs.mkdirSync(path.join(dir, 'x'));
+  const local = await boot({ opts: { library: path.join(dir, 'x') + '/..' } });   // a path with .. in it
+  try {
+    assert.equal((await get(local.url + '/library')).status, 301);
+    assert.equal((await get(local.url + '/library/games.js')).status, 200);
+    assert.equal(await raw(local.port, '/library/%2e%2e/%2e%2e/package.json'), 404);
+  } finally { await local.close(); }
+  for (const library of ['off', 'own/missing']) {
+    const app = await boot({ opts: { library, archiveUrl: 'http://127.0.0.1:1/{repo}/{ref}' } });
+    try {
+      assert.equal((await get(app.url + '/library/games.js')).status, 404);
+      assert.equal((await get(app.url + '/')).status, 200);
+    } finally { await app.close(); }
+  }
+  const { librarySource } = await import('../src/config.js');
+  assert.deepEqual(librarySource(), { id: 'library', enabled: true, repo: 'stewie-steward/game-library', ref: 'main', dir: null });
+  assert.equal(librarySource('a/b@v2').ref, 'v2');
+  assert.throws(() => librarySource('nonsense'));
+});
+
 test('config validation rejects bad entries', async () => {
   const { validateGames } = await import('../src/config.js');
   assert.throws(() => validateGames({ games: [{ id: 'Bad Id', repo: 'a/b' }] }));
   assert.throws(() => validateGames({ games: [{ id: 'api', repo: 'a/b' }] }));
+  assert.throws(() => validateGames({ games: [{ id: 'library', repo: 'a/b' }] }));
   assert.throws(() => validateGames({ games: [{ id: 'x', repo: 'not a repo' }] }));
   assert.throws(() => validateGames({ games: [{ id: 'x', repo: 'a/b', mode: 'ffa' }] }));
   assert.throws(() => validateGames({ games: [{ id: 'x', repo: 'a/b' }, { id: 'x', repo: 'a/c' }] }));

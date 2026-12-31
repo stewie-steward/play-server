@@ -3,7 +3,7 @@
 One small container that runs three things on a single origin:
 
 - **Session server**: WebSocket relay for lockstep multiplayer (rooms, chat, game sessions, match turns). It contains no game logic.
-- **Hub**: the lobby website at `/` (host or join a room, chat, form game sessions, start a game, come back).
+- **Hub**: the lobby website at `/` (host or join a room, chat, form game sessions, start a game, come back). Its **Games** and **Visuals** tabs are the [game library](https://github.com/stewie-steward/game-library), limited to the games this server offers.
 - **Game host**: serves browser games from GitHub repos under `/<game-id>/`.
 
 Because hub, games and WebSocket share one origin, every page shares the same `localStorage` (player id and name) and there is no CORS to configure.
@@ -75,7 +75,8 @@ Image: `ghcr.io/stewie-steward/play-server:latest` (linux/amd64 and linux/arm64)
 | `PLAY_SECRET` | generated in `DATA_DIR/secret` | signs player tokens; keep it stable so players stay recognised after restarts |
 | `TRUST_PROXY` | `0` | `1`: use `X-Forwarded-For` / `X-Forwarded-Host` |
 | `ALLOWED_ORIGINS` | empty | extra WebSocket origins; by default the `Origin` host must equal the `Host` |
-| `REFRESH_HOURS` | `0` | re-fetch games every N hours |
+| `REFRESH_HOURS` | `0` | re-fetch games (and the library) every N hours |
+| `GAME_LIBRARY` | `stewie-steward/game-library` | the Games and Visuals tabs: `owner/name[@ref]`, a local folder (`./…` or `/…`), or `off` |
 | `MAX_CONN_PER_IP` | `30` | WebSocket connections per client address |
 | `GITHUB_TOKEN` | empty | only for private game repos |
 | `GAME_ARCHIVE_URL` | codeload.github.com | template `{repo}` `{ref}` for the tarball download |
