@@ -79,6 +79,10 @@
           "label": "Deck",
           "values": [
             [
+              "auto",
+              "One Samurai, one Dragon"
+            ],
+            [
               "SE",
               "Samurai"
             ],
@@ -88,14 +92,13 @@
             ],
             [
               "SA",
-              "Samurai, sky"
+              "Samurai (sky)"
             ],
             [
               "CA",
-              "Dragon, iron"
+              "Dragon (iron)"
             ]
-          ],
-          "def": "SE"
+          ]
         }
       ]
     },
