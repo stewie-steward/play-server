@@ -306,7 +306,68 @@
       },
       "mode": "coop",
       "startWait": 90,
-      "turnMs": 50
+      "turnMs": 50,
+      "options": [
+        {
+          "id": "length",
+          "label": "Provinces",
+          "values": [
+            [
+              "3",
+              "3"
+            ],
+            [
+              "5",
+              "5"
+            ],
+            [
+              "10",
+              "10"
+            ],
+            [
+              "0",
+              "No end"
+            ]
+          ],
+          "def": "5"
+        },
+        {
+          "id": "level",
+          "label": "Difficulty",
+          "values": [
+            [
+              "easy",
+              "Easy"
+            ],
+            [
+              "normal",
+              "Normal"
+            ],
+            [
+              "hard",
+              "Hard"
+            ]
+          ],
+          "def": "normal"
+        }
+      ],
+      "picks": [
+        {
+          "id": "hero",
+          "label": "Hero",
+          "values": [
+            [
+              "samurai",
+              "Samurai"
+            ],
+            [
+              "archer",
+              "Archer"
+            ]
+          ],
+          "def": "samurai"
+        }
+      ]
     },
     {
       "id": "cultivation-secrets",
