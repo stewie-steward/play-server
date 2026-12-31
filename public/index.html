@@ -51,6 +51,7 @@
   .tile span{font:700 11px/1.3 var(--ui);letter-spacing:.08em;text-transform:uppercase;color:var(--a,var(--mute));margin-top:3px}
   .thumb{width:44px;height:60px;border-radius:8px;background:#0d101b center/cover no-repeat;box-shadow:inset 0 0 0 1px #ffffff2e;flex:none}
   .member{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:3px 0}
+  @media (max-width:519px){#hub .member:has(select) .grow{flex-basis:100%}}
   .who{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0}
   .pchip{background:#0d101b;border:1px solid var(--line);border-radius:99px;padding:2px 10px;font-size:13px}
   .pchip.me{border-color:var(--accent)}
@@ -289,7 +290,7 @@ var LIBRARY = { main: document.getElementById('libmain'), base: '/library/', she
     var v = LIBRARY.show ? libView() : null, cur = v === null ? 'nHub' : v === 'visuals' ? 'nVisuals' : 'nGames';
     $('hub').hidden = v !== null; $('libmain').hidden = v === null; $('box').hidden = true;
     ['nHub', 'nGames', 'nVisuals'].forEach(function (id) { if (id === cur) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current'); });
-    if (v === null) { $('nHub').removeAttribute('data-new'); document.title = 'Play Hub'; renderChat(false); }
+    if (v === null) { $('nHub').removeAttribute('data-new'); document.title = 'Play Hub'; renderChat(true); }
     else LIBRARY.show(v);
   }
   // a game page's button: a room for this game, or a game session in the room you are in
