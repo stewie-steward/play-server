@@ -59,7 +59,28 @@
         "max": 8
       },
       "mode": "teams",
-      "bots": true
+      "bots": true,
+      "options": [
+        {
+          "id": "map",
+          "label": "Map size",
+          "values": [
+            [
+              "small",
+              "Tight"
+            ],
+            [
+              "normal",
+              "Normal"
+            ],
+            [
+              "large",
+              "Wide"
+            ]
+          ],
+          "def": "normal"
+        }
+      ]
     },
     {
       "id": "card-skirmish",
@@ -140,6 +161,27 @@
           ],
           "def": "classic"
         }
+      ],
+      "picks": [
+        {
+          "id": "fighter",
+          "label": "Fighter",
+          "values": [
+            [
+              "auto",
+              "By side"
+            ],
+            [
+              "renji",
+              "Renji"
+            ],
+            [
+              "iwao",
+              "Iwao"
+            ]
+          ],
+          "def": "auto"
+        }
       ]
     },
     {
@@ -154,7 +196,66 @@
         "max": 4
       },
       "mode": "coop",
-      "startWait": 90
+      "startWait": 90,
+      "options": [
+        {
+          "id": "start",
+          "label": "Start",
+          "values": [
+            [
+              "new",
+              "New valley"
+            ],
+            [
+              "30",
+              "Minute 30"
+            ],
+            [
+              "60",
+              "Minute 60"
+            ]
+          ],
+          "def": "new"
+        },
+        {
+          "id": "foe",
+          "label": "Enemy",
+          "values": [
+            [
+              "70",
+              "Calm"
+            ],
+            [
+              "100",
+              "Normal"
+            ],
+            [
+              "130",
+              "Hard"
+            ],
+            [
+              "160",
+              "Fierce"
+            ]
+          ],
+          "def": "100"
+        },
+        {
+          "id": "land",
+          "label": "Land",
+          "values": [
+            [
+              "1",
+              "As always"
+            ],
+            [
+              "2",
+              "Mirrored"
+            ]
+          ],
+          "def": "1"
+        }
+      ]
     },
     {
       "id": "clashing-shadows",
@@ -169,7 +270,28 @@
       },
       "mode": "teams",
       "startWait": 90,
-      "bots": true
+      "bots": true,
+      "picks": [
+        {
+          "id": "army",
+          "label": "Army",
+          "values": [
+            [
+              "samurai",
+              "Samurai"
+            ],
+            [
+              "dynasty",
+              "Dragon Dynasty"
+            ],
+            [
+              "any",
+              "Surprise me"
+            ]
+          ],
+          "def": "samurai"
+        }
+      ]
     },
     {
       "id": "consuming-shadows",

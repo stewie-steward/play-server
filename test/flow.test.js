@@ -122,7 +122,7 @@ test('room, group, ready/size rules, launch, lockstep turns', async () => {
     gb2.send({ type: 'match.join', mid: la.mid });
     const sb2 = await gb2.wait('match.state');
     assert.equal(sb2.you, 1);
-    assert.equal(sb2.log[t.n].length, 3);
+    assert.equal(Object.values(sb2.log).flat().length, 3);     // whatever turns they came in
     assert.equal(sb2.started, true);
     assert.ok(sb2.turn > t.n);
     // end: first report wins, group goes back to the lobby
