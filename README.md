@@ -63,14 +63,17 @@ Image: `ghcr.io/stewie-steward/play-server:latest` (linux/amd64 and linux/arm64)
 2. The container speaks plain HTTP and WebSocket on port 8080 and exposes `/health`. **TLS is the reverse proxy's job, and the proxy must pass WebSocket upgrades** (`Upgrade` and `Connection` headers) for the path `/ws`. Traefik and Caddy do this by default, nginx needs `proxy_http_version 1.1` plus the two headers.
 3. Run exactly **one replica**: rooms and matches live in memory.
 4. An old `games.json` that still has the removed `demo` entry (`dir: public/demo`) keeps working: the game is simply not available and hidden. You can delete the entry.
-5. A nightly update is one command, see `scripts/nightly-update.sh`. A restart re-fetches all games and **drops running rooms and matches**; connected pages reconnect on their own and land in an empty hub.
+5. A nightly update is one command, see `scripts/nightly-update.sh`. Rooms, chat and running matches are saved in `DATA_DIR` and go on after the restart: pages reconnect on their own, and the match clock waits up to 20 s for the players who were there.
+6. **Mount a volume on `/data` and set `PERSIST=1`** (see `stack.example.yml`). Only then are accounts offered and players told that their match goes on. Without a volume every new container starts empty. Do not set `PERSIST=1` without the volume: accounts would be lost at the next update. The folder must be on a local disk (SQLite), not on a network share.
 
 ### Environment
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | listen port |
-| `DATA_DIR` | `/data` | game cache and the identity secret (mount a volume) |
+| `DATA_DIR` | `/data` | game cache, identity secret, running matches, accounts (mount a volume) |
+| `PERSIST` | empty | `1`: `DATA_DIR` is a volume that lasts; switches accounts on |
+| `ACCOUNTS` | `1` | `0`: no accounts even with `PERSIST=1` |
 | `GAMES_CONFIG` | `/config/games.json` | game list; falls back to the bundled default |
 | `PLAY_SECRET` | generated in `DATA_DIR/secret` | signs player tokens; keep it stable so players stay recognised after restarts |
 | `TRUST_PROXY` | `0` | `1`: use `X-Forwarded-For` / `X-Forwarded-Host` |
@@ -81,9 +84,20 @@ Image: `ghcr.io/stewie-steward/play-server:latest` (linux/amd64 and linux/arm64)
 | `GITHUB_TOKEN` | empty | only for private game repos |
 | `GAME_ARCHIVE_URL` | codeload.github.com | template `{repo}` `{ref}` for the tarball download |
 
+## Accounts (optional, only with `PERSIST=1`)
+
+Guests play as before. An account is a unique name (2 to 12 characters, upper and lower case are the same) and a **passkey**: no password, no email. It gives the name, a place on the shared leaderboards and savegames that follow you to other devices. The page is `/account`.
+
+- A login does not expire. The browser keeps its cookie for at most 400 days; every visit renews it.
+- Every signed-in session can remove any passkey, and with it every login that came from it.
+- A **recovery code** is shown when the account is made. Using it removes all old passkeys and logins (can be switched off) and gives a new code. It cannot be replaced in any other way.
+- A device without a passkey or camera signs in **by code**: it shows a code and a QR code, a signed-in device confirms at `/link`.
+- Passkeys belong to the address the hub runs on. If that changes, everybody needs the recovery code.
+- Data: `DATA_DIR/play.db` (SQLite), one copy per day in `DATA_DIR/backup` (7 kept). To restore, stop the server and copy one over `play.db` (delete `play.db-wal` and `play.db-shm`).
+
 ## Players
 
-- A player id (`pid`) plus a signed token is created on first visit and kept in `localStorage` (`play.identity`). No login. The hub shows the name with the short id (`#A7F3`) next to it. Names are cut to 12 characters.
+- A player id (`pid`) plus a signed token is created on first visit and kept in `localStorage` (`play.identity`). The hub shows the name with the short id (`#A7F3`) next to it. Names are cut to 12 characters.
 - Host: the hub creates a room with a 4-character code and an invite link `https://<host>/?join=ABCD` (with QR code). Join: type the code or open the link.
 - In a room everybody can chat (the last 50 lines are kept per room, 200 characters per line, plain text only; joins, leaves and match starts show up as grey lines).
 - Players form **game sessions** (a game session is the players who play one game together). The leader picks the game and presses Start; the leader is always ready, the others press Ready, and changing the game or its options resets the others. All members are sent straight into the game at `/<game>/?mp=<match id>`. After the match the game session is back in the lobby.

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0d14">
+<title>Play Hub: account</title>
+<link rel="icon" href="/library/icon.svg">
+<style>
+  :root{color-scheme:dark;--bg:#0b0d14;--panel:#141826;--line:#283048;--ink:#eef0f8;--mute:#98a0b8;--accent:#f0b94d;--ok:#4ade80}
+  *{box-sizing:border-box}
+  body{margin:0;color:var(--ink);font:400 16px/1.5 system-ui,sans-serif;min-height:100vh;background:radial-gradient(90% 50% at 50% -10%,#232a48,#0b0d1400) var(--bg);
+    padding:env(safe-area-inset-top) max(16px,env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 40px) max(16px,env(safe-area-inset-left))}
+  main{max-width:560px;margin:0 auto}
+  header{display:flex;justify-content:space-between;align-items:center;padding:18px 0 8px}
+  h1{font-size:20px;margin:0} h2{font-size:13px;margin:22px 0 10px;color:var(--mute);text-transform:uppercase;letter-spacing:.14em}
+  a{color:var(--accent)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.grow{flex:1;min-width:0}
+  input,button{font:inherit;color:var(--ink);background:#0d101b;border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-height:44px}
+  input{min-width:0}
+  input[type=checkbox]{min-height:0;width:20px;height:20px}
+  button{background:var(--accent);border-color:transparent;color:#10131f;font-weight:700;cursor:pointer}
+  button.sec{background:#252c44;color:var(--ink)} button.bad{background:#7f1d1d;color:#fff} button:disabled{opacity:.45}
+  button.wide{width:100%}
+  .dim{color:var(--mute)}.small{font-size:13px}.ok{color:var(--ok)}
+  .code{font:700 30px/1.2 ui-monospace,monospace;letter-spacing:.14em;text-align:center;overflow-wrap:anywhere}
+  .rec{font:700 20px/1.6 ui-monospace,monospace;text-align:center;overflow-wrap:anywhere;user-select:all}
+  .qr{background:#fff;padding:10px;border-radius:10px;width:200px;margin:10px auto;display:block}
+  .dev{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+  .dev:first-child{border-top:0}
+  summary{cursor:pointer;padding:4px 0}
+  #msg{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#7f1d1d;color:#fff;padding:10px 16px;border-radius:10px;display:none;width:max-content;max-width:90%}
+  #msg.good{background:#14532d}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Your account</h1><a id="back" href="/">Play Hub</a></header>
+<div id="view"><div class="dim">Connecting...</div></div>
+</main>
+<div id="msg" role="status"></div>
+<script src="/account.v1.js"></script>
+<script src="/vendor/qrcode.js"></script>
+<script>
+(function () {
+  'use strict';
+  var A = PlayAccount, $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var qs = new URLSearchParams(location.search), wanted = (qs.get('c') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  var back = qs.get('back');
+  if (back && /^\/[a-z0-9-]+\/(index\.html)?$/.test(back)) { $('back').href = back; $('back').textContent = 'Back to the game'; }
+  var waiting = 0;       // number of the running "sign in by code" wait; changing it ends the wait
+
+  function say(t, good) { var el = $('msg'); el.textContent = t; el.className = good ? 'good' : ''; el.style.display = 'block'; clearTimeout(say.t); say.t = setTimeout(function () { el.style.display = 'none'; }, 5000); }
+  function busy(b, p) { if (b) b.disabled = true; return p.catch(function (e) { say(e.message || 'That did not work'); }).then(function (r) { if (b) b.disabled = false; return r; }); }
+  function on(id, fn) { var el = $(id); if (el) el.onclick = function (ev) { ev.preventDefault(); busy(el, Promise.resolve().then(fn)); }; }
+  function day(t) { return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
+  function ago(t) { var m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'now' : m < 90 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : day(t); }
+
+  function load() {
+    waiting++;
+    A.me().then(function (me) {
+      if (!me.enabled) { $('view').innerHTML = '<div class="card">Accounts are not switched on on this server. You can play everything as a guest.</div>'; return; }
+      if (me.account) signedIn(me.account); else signedOut();
+    });
+  }
+
+  function signedOut() {
+    $('view').innerHTML =
+      (wanted ? '<div class="card">Sign in here first, then you can let the other device in.</div>' : '<p class="dim">Playing needs no account. With one, your name is yours, your scores go on the shared leaderboard and your games follow you to other devices.</p>') +
+      '<div class="card"><button class="wide" id="signin">Sign in with a passkey</button></div>' +
+      '<h2>New here</h2><form class="card row" id="newform"><input class="grow" id="newname" maxlength="12" placeholder="Your name" autocomplete="username"><button id="create">Create account</button>' +
+      '<div class="dim small" style="flex-basis:100%">No password and no email: your device stores a passkey. Names are unique, up to 12 characters.</div></form>' +
+      '<h2>Other ways in</h2><div class="card"><button class="sec wide" id="bycode">Sign in by code</button><div class="dim small">For a device without a passkey or camera: confirm on a device that is already signed in.</div><div id="linkbox"></div></div>' +
+      '<div class="card"><details><summary>Lost your devices? Use the recovery code</summary>' +
+      '<div class="row" style="margin-top:8px"><input class="grow" id="rname" maxlength="12" placeholder="Name" autocomplete="off"><input class="grow" id="rcode" placeholder="Recovery code" autocomplete="off" autocapitalize="characters"></div>' +
+      '<label class="row small" style="margin:10px 0"><input type="checkbox" id="rall" checked><span class="grow">Remove all old passkeys and sign out every device (also any you still have)</span></label>' +
+      '<button id="recover">Recover account</button></details></div>';
+    on('signin', function () { return A.signIn().then(load); });
+    on('create', function () { return A.create($('newname').value).then(function (r) { showRecovery(r, 'Account created'); }); });
+    $('newform').onsubmit = function (e) { e.preventDefault(); $('create').click(); };
+    on('bycode', byCode);
+    on('recover', function () {
+      return A.api('/api/account/recover', { name: $('rname').value, code: $('rcode').value, removeOthers: $('rall').checked })
+        .then(function (r) { showRecovery(r, 'Welcome back. Your old code is used up, here is the new one.'); });
+    });
+  }
+
+  function showRecovery(r, title) {
+    waiting++;
+    $('view').innerHTML = '<div class="card"><b>' + esc(title) + '</b><p>Write down this <b>recovery code</b> or keep it in a password manager. It is shown only now, and it is the only way back if you lose your devices or somebody removes your passkeys.</p>' +
+      '<div class="rec">' + esc(r.recovery) + '</div><div class="row" style="margin-top:10px"><button class="sec grow" id="copy">Copy</button><button class="grow" id="done">I have it</button></div></div>';
+    on('copy', function () { return navigator.clipboard.writeText(r.recovery).then(function () { say('Copied', true); }); });
+    on('done', load);
+  }
+
+  function byCode() {
+    var run = ++waiting;
+    return A.api('/api/account/link/start', {}).then(function (l) {
+      var url = location.origin + '/link?c=' + l.code, box = $('linkbox'), qr = qrcode(0, 'M');
+      qr.addData(url); qr.make();
+      box.innerHTML = '<img class="qr" alt="QR code" src="' + qr.createDataURL(6, 2) + '"><div class="code">' + esc(l.code) + '</div>' +
+        '<p class="small" style="text-align:center">Scan with a signed-in phone, or open <b>' + esc(location.host) + '/link</b> there and type the code. Waiting...</p>';
+      (function wait() {
+        if (run !== waiting) return;
+        A.api('/api/account/link/wait', { secret: l.secret }).then(function (r) {
+          if (run !== waiting) return;
+          if (r.status === 'ok') { say('Signed in as ' + r.name, true); load(); } else wait();
+        }, function (e) {
+          if (run !== waiting) return;
+          if (e.status) { box.innerHTML = '<p class="small">The code has expired. Press the button for a new one.</p>'; } else setTimeout(wait, 3000);
+        });
+      })();
+    });
+  }
+
+  function signedIn(account) {
+    A.api('/api/account/devices').then(function (d) {
+      var cur = d.sessions.filter(function (x) { return x.current; })[0] || {};
+      var byKey = {};
+      d.passkeys.forEach(function (k) { byKey[k.id] = k.label; });
+      var h = '<div class="card row"><div class="grow">Signed in as <b>' + esc(account.name) + '</b></div><button class="sec" id="logout">Sign out</button></div>';
+      if (!cur.passkey) h += '<div class="card"><b>Add a passkey now.</b> You are signed in with the recovery code; without a passkey you need the code again next time.</div>';
+      h += '<h2>Let another device in</h2><form class="card row" id="linkform"><input class="grow" id="lcode" maxlength="8" placeholder="Code shown there" autocapitalize="characters" autocomplete="off" value="' + esc(wanted) + '"><button id="lcheck">Next</button><div id="lask" style="flex-basis:100%"></div></form>';
+      h += '<h2>Passkeys</h2><div class="card">' + (d.passkeys.length ? d.passkeys.map(function (k) {
+        return '<div class="dev"><div class="grow">' + esc(k.label) + (k.current ? ' <span class="ok small">this login</span>' : '') + '<div class="dim small">added ' + day(k.created) + ', used ' + ago(k.used) + '</div></div><button class="bad" data-key="' + esc(k.id) + '">Remove</button></div>';
+      }).join('') : '<div class="dim small">None.</div>') + '<button class="sec wide" id="add" style="margin-top:8px">Add a passkey on this device</button></div>';
+      h += '<h2>Signed-in devices</h2><div class="card">' + d.sessions.map(function (s) {
+        return '<div class="dev"><div class="grow">' + esc(s.label) + (s.current ? ' <span class="ok small">this one</span>' : '') + '<div class="dim small">since ' + day(s.created) + ', last seen ' + ago(s.used) + (s.passkey && byKey[s.passkey] ? ', with the passkey of ' + esc(byKey[s.passkey]) : '') + '</div></div><button class="bad" data-ses="' + esc(s.id) + '">Remove</button></div>';
+      }).join('') + '</div><p class="dim small">Removing a passkey also signs out the devices that signed in with it.</p>';
+      $('view').innerHTML = h;
+      on('logout', function () { return A.api('/api/account/logout', {}).then(load); });
+      on('add', function () { return A.addPasskey().then(function () { say('Passkey added', true); load(); }); });
+      on('lcheck', function () {
+        var code = $('lcode').value;
+        return A.api('/api/account/link/info', { code: code }).then(function (i) {
+          $('lask').innerHTML = '<p>Sign in <b>' + esc(i.device) + '</b> as ' + esc(account.name) + '? Only do this if you see the code on a screen of your own.</p><button id="lok">Yes, sign it in</button>';
+          on('lok', function () { return A.api('/api/account/link/approve', { code: code }).then(function () { wanted = ''; say('Done, the other device is signed in', true); load(); }); });
+        });
+      });
+      $('linkform').onsubmit = function (e) { e.preventDefault(); $('lcheck').click(); };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-key]'), function (b) {
+        b.onclick = function () {
+          if (!confirm('Remove this passkey? The devices that signed in with it are signed out.' + (d.passkeys.length === 1 ? ' It is your last one: to come back you then need the recovery code.' : ''))) return;
+          busy(b, A.api('/api/account/passkey/remove', { id: b.getAttribute('data-key') }).then(load));
+        };
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('[data-ses]'), function (b) {
+        b.onclick = function () {
+          if (!confirm('Sign this device out?')) return;
+          busy(b, A.api('/api/account/session/remove', { id: b.getAttribute('data-ses') }).then(load));
+        };
+      });
+    }).catch(function (e) { if (e.status === 401) signedOut(); else say(e.message); });
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

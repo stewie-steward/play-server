@@ -1,4 +1,4 @@
-FROM node:22-alpine
+FROM node:26-alpine
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data GAMES_CONFIG=/config/games.json
 WORKDIR /app
 COPY package.json package-lock.json ./

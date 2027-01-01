@@ -75,7 +75,7 @@
 <body>
 <header>
   <a class="brand" href="#/">Play Hub</a>
-  <nav><a id="nHub" href="#/">Hub</a><a id="nGames" href="#/games" hidden>Games</a><a id="nVisuals" href="#/visuals" hidden>Visuals</a></nav>
+  <nav><a id="nHub" href="#/">Hub</a><a id="nGames" href="#/games" hidden>Games</a><a id="nVisuals" href="#/visuals" hidden>Visuals</a><a id="nAccount" href="/account" hidden>Sign in</a></nav>
 </header>
 <main id="hub">
   <div class="card row">
@@ -91,6 +91,7 @@
 <div id="toast"></div>
 <script src="/mp.v1.js"></script>
 <script src="/vendor/qrcode.js"></script>
+<script src="/account.v1.js"></script>
 <script>
 // how the library shows itself as tabs of this page (see the top of its app.js); filled in below
 var LIBRARY = { main: document.getElementById('libmain'), base: '/library/', shelfHash: '#/games', title: 'Play Hub', hideWorks: true };
@@ -127,6 +128,13 @@ var LIBRARY = { main: document.getElementById('libmain'), base: '/library/', she
   function gameOptions(sel) { return mpGames().map(function (g) { return '<option value="' + esc(g.id) + '"' + (g.id === sel ? ' selected' : '') + '>' + esc(g.name) + ' (' + sizeText(g) + ' players)</option>'; }).join(''); }
 
   var nameEl = $('name');
+  // accounts: only where the server offers them. Signed in, the name is the account's.
+  PlayAccount.me().then(function (me) {
+    if (!me.enabled) return;
+    var a = $('nAccount');
+    a.hidden = false;
+    if (me.account) { a.textContent = me.account.name; nameEl.readOnly = true; nameEl.title = 'The name of your account'; }
+  });
   nameEl.addEventListener('change', function () { var v = nameEl.value.trim(); if (v) mp.setName(v); });
 
   // The view has three zones. The chat zone is built once per room and never re-rendered with the rest, so typing is not interrupted.

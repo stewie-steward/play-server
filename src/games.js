@@ -15,7 +15,8 @@ const COMPRESS = /\.(wasm|pck)$/;      // a Godot web build is 32 MB and more, a
  * status[id] = { ok, ref, fetchedAt, error, source }
  */
 export class GameStore {
-  constructor({ appDir, cacheDir, archiveUrl, token }) {
+  constructor({ appDir, cacheDir, archiveUrl, token, hold }) {
+    this.hold = hold || (() => false);   // true: keep the copy that is served, a match of this game is running
     this.appDir = appDir;
     this.cacheDir = cacheDir;
     this.archiveUrl = archiveUrl || 'https://codeload.github.com/{repo}/tar.gz/{ref}';
@@ -54,13 +55,39 @@ export class GameStore {
     } catch { return false; }
   }
 
-  async sync(games) {
+  /** `background`: return as soon as every game has some copy to serve, and fetch the newer ones meanwhile. */
+  async sync(games, { background = false } = {}) {
     this.games = games;
     // drop cache dirs of games that are no longer configured
     for (const e of fs.readdirSync(this.cacheDir)) {
-      if (e.endsWith('.tmp') || !games.some((g) => g.id === e)) fs.rmSync(path.join(this.cacheDir, e), { recursive: true, force: true });
+      if (!games.some((g) => g.id === e.replace(/\.next$/, ''))) fs.rmSync(path.join(this.cacheDir, e), { recursive: true, force: true });
     }
-    await Promise.all(games.filter((g) => g.enabled).map((g) => this.fetchGame(g)));
+    const wanted = games.filter((g) => g.enabled);
+    for (const g of wanted) if (background && !g.dir && this.isAvailable(g.id)) this.status[g.id] = { ok: true, stale: true, source: g.repo };
+    await Promise.all(wanted.map((g) => {
+      const later = background && this.isAvailable(g.id);
+      const p = this.fetchGame(g);
+      return later ? undefined : p;
+    }));
+  }
+
+  /** Puts updates in place that waited for a match to end. */
+  applyPending() {
+    for (const g of this.games) {
+      const final = path.join(this.cacheDir, g.id), next = final + '.next';
+      if (!fs.existsSync(next) || this.hold(g.id)) continue;
+      this.swap(g.id, next);
+      log(`game ${g.id}: match over, new version in place`);
+    }
+  }
+
+  swap(id, from) {
+    const final = path.join(this.cacheDir, id), old = final + '.old';
+    fs.rmSync(old, { recursive: true, force: true });
+    if (fs.existsSync(final)) fs.renameSync(final, old);
+    fs.renameSync(from, final);
+    fs.rmSync(old, { recursive: true, force: true });
+    compress(final).catch((e) => log(`game ${id}: not compressed (${e.message})`));   // not awaited: the plain file is served until the copy is there
   }
 
   async fetchGame(g) {
@@ -73,14 +100,12 @@ export class GameStore {
       fs.mkdirSync(tmp, { recursive: true });
       await download(url, tmp, this.token);
       if (!fs.existsSync(path.join(tmp, 'index.html'))) throw new Error('archive has no index.html at its root');
-      const old = final + '.old';
-      fs.rmSync(old, { recursive: true, force: true });
-      if (fs.existsSync(final)) fs.renameSync(final, old);
-      fs.renameSync(tmp, final);
-      fs.rmSync(old, { recursive: true, force: true });
-      this.status[g.id] = { ok: true, ref: g.ref, source: g.repo, fetchedAt: Date.now() };
-      log(`game ${g.id}: fetched ${g.repo}@${g.ref}`);
-      compress(final).catch((e) => log(`game ${g.id}: not compressed (${e.message})`));   // not awaited: the plain file is served until the copy is there
+      const next = final + '.next';
+      fs.rmSync(next, { recursive: true, force: true });
+      const wait = this.hold(g.id) && this.isAvailable(g.id);
+      if (wait) fs.renameSync(tmp, next); else this.swap(g.id, tmp);
+      this.status[g.id] = { ok: true, ref: g.ref, source: g.repo, fetchedAt: Date.now(), ...(wait ? { pending: true } : {}) };
+      log(`game ${g.id}: fetched ${g.repo}@${g.ref}${wait ? ', waits for the running match' : ''}`);
     } catch (e) {
       fs.rmSync(tmp, { recursive: true, force: true });
       const keep = this.isAvailable(g.id);

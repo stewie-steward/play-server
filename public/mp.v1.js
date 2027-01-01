@@ -45,6 +45,7 @@
     this.rtt = 0; this.online = false; this.matchId = null; this.matchOpts = null;
     this._closed = false; this._retry = 0; this._queue = [];
     this._drivers = [];
+    this.updating = false;     // the server restarts and keeps the match: show that instead of a lost connection
   }
   Client.prototype = Object.create(Emitter.prototype);
 
@@ -66,7 +67,7 @@
             if (m.token) self.token = m.token;
             saveId(self.storage, { pid: self.pid, token: self.token, name: self.name });
             self.games = m.games; self.room = m.room; self.turnMs = m.turnMs; self.pendingMatch = m.match || null;
-            self.online = true; self._retry = 0;
+            self.online = true; self._retry = 0; self.updating = false;
             self._startPing();
             self.emit('welcome', m);
             if (first) { first = false; resolve(self); } else self.emit('reconnected', m);
@@ -113,7 +114,7 @@
       case 'match.state': this._matchState(m); return;
       case 'turn': for (var i = 0; i < this._drivers.length; i++) this._drivers[i]._turn(m); break;
       case 'match.ended': this.ended = m; for (var j = 0; j < this._drivers.length; j++) this._drivers[j].ended = m; break;
-      case 'server.shutdown': this.emit('shutdown', m); break;
+      case 'server.shutdown': this.updating = !!m.resume; this.emit('shutdown', m); break;
     }
     this.emit(m.type, m);
   };

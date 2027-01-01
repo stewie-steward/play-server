@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { chosen } from './config.js';
+import { nameKey } from './names.js';
 import { randomCode, normCode, randomId, randomSeed, sanitizeName, sanitizeChat, Bucket, log } from './util.js';
 
 export const TURN_MS = 100;              // default length of a turn; a game can ask for 50
@@ -16,6 +17,8 @@ const MATCH_MAX_MS = 12 * 3600_000;      // a war in Continuous Steel can take a
 const MAX_TEAMS = 8;
 const CHAT_KEEP = 50;
 const BOT_LEVELS = ['easy', 'normal', 'hard'];
+const RESUME_WAIT_MS = 20_000;           // after a restart the clock waits this long for the players who were there
+const PERSIST_MS = 1000;
 const PID_RE = /^[0-9a-f]{16}$/;
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 
@@ -23,8 +26,15 @@ const send = (ws, obj) => { if (ws && ws.readyState === 1) ws.send(typeof obj ==
 const err = (ws, code, msg, ref) => { send(ws, { type: 'error', code, msg, ref }); return false; };
 
 export class Hub {
-  /** @param {{secret:string, store:{games:any[], isAvailable:(id:string)=>boolean}}} o */
-  constructor({ secret, store }) {
+  /**
+   * @param {{secret:string, store:{games:any[], isAvailable:(id:string)=>boolean}, state?:import('./state.js').StateStore, resume?:boolean}} o
+   * `state` keeps rooms and matches over a restart; `resume`: the data folder lasts, so players are told that the match goes on.
+   */
+  constructor({ secret, store, state = null, resume = false, accounts = null }) {
+    this.accounts = accounts;
+    this.state = state;
+    this.resume = resume && !!state;
+    this.newTurns = [];
     this.secret = secret;
     this.store = store;
     this.players = new Map();   // pid -> player
@@ -38,6 +48,56 @@ export class Hub {
     this.turnTimer = setInterval(() => this.tick(), BEAT_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5000);
     this.turnTimer.unref(); this.sweepTimer.unref();
+    if (state) {
+      try { this.restore(state.load()); } catch (e) { log('state: could not restore', e.message); }
+      this.persistTimer = setInterval(() => this.persist(), PERSIST_MS);
+      this.persistTimer.unref();
+    }
+  }
+
+  // ---------- keeping rooms and matches over a restart ----------
+
+  persist() {
+    if (!this.state) return;
+    const players = [...this.players.values()].filter((p) => p.room || [...this.matches.values()].some((m) => m.players.some((x) => x.pid === p.pid)))
+      .map((p) => ({ pid: p.pid, name: p.name, room: p.room }));
+    const rooms = [...this.rooms.values()].map((r) => ({ code: r.code, members: [...r.members], groups: [...r.groups.values()], chat: r.chat, chatSeq: r.chatSeq, createdAt: r.createdAt }));
+    const matches = [...this.matches.values()].map((m) => ({
+      id: m.id, roomCode: m.roomCode, groupId: m.groupId, game: m.game, seed: m.seed, options: m.options, players: m.players,
+      turnMs: m.turnMs, startWaitMs: m.startWaitMs, people: m.people, turn: m.turn, pending: m.pending, started: m.started,
+      everJoined: [...m.everJoined], desynced: [...m.desynced], ended: m.ended, result: m.result, startedAt: m.startedAt, endedAt: m.endedAt,
+      // who was playing: the clock waits a moment for them
+      present: m.waitFor ? [...m.waitFor] : [...m.joined],
+    }));
+    const turns = this.newTurns; this.newTurns = [];
+    try { this.state.save({ v: 1, players, rooms, matches }, turns, matches.map((m) => m.id)); }
+    catch (e) { this.newTurns = turns.concat(this.newTurns); log('state: not saved', e.message); }
+  }
+
+  restore(snap) {
+    if (!snap || snap.v !== 1) return;
+    const now = Date.now();
+    for (const s of snap.players) {
+      const p = this.newPlayer(s.pid);
+      p.name = s.name; p.room = s.room; p.offlineSince = now;
+    }
+    for (const r of snap.rooms) {
+      this.rooms.set(r.code, { code: r.code, members: new Set(r.members), groups: new Map(r.groups.map((g) => [g.id, g])), chat: r.chat, chatSeq: r.chatSeq, createdAt: r.createdAt, lastActive: now });
+    }
+    for (const m of snap.matches) {
+      const { present, ...rest } = m;
+      this.matches.set(m.id, {
+        ...rest, joined: new Set(), spectators: new Set(), hashes: new Map(), desynced: new Set(m.desynced), everJoined: new Set(m.everJoined),
+        firstJoinAt: 0, lastJoined: now, waitFor: new Set(present), waitUntil: 0,
+      });
+    }
+    if (this.rooms.size || this.matches.size) log(`state: restored ${this.rooms.size} rooms and ${this.matches.size} matches`);
+  }
+
+  /** Is a match of this game running? Its files stay as they are until it is over. */
+  isPlaying(game) {
+    for (const m of this.matches.values()) if (!m.ended && m.game === game) return true;
+    return false;
   }
 
   stats() {
@@ -64,9 +124,16 @@ export class Hub {
       p = this.newPlayer(randomId(8));
       issued = true;
     }
+    // signed in: a browser by its cookie, a desktop game by the token it sends
+    const account = ws.session || this.accounts?.session(/^[0-9a-f]{64}$/.test(msg.session || '') ? msg.session : null) || null;
+    ws.session = account;
+    let refused = false;
     const name = sanitizeName(msg.name);
-    if (name) p.name = name;
-    if (!p.name) p.name = 'Player';
+    if (account) p.name = account.name;
+    else {
+      if (name) { if (this.accounts?.taken(name)) refused = true; else p.name = name; }
+      if (!p.name || this.accounts?.taken(p.name)) p.name = 'Player';
+    }
     if (p.ws && p.ws !== ws) { try { p.ws.close(4000, 'replaced'); } catch {} this.detach(p.ws, true); }
     p.ws = ws;
     p.offlineSince = 0;
@@ -76,10 +143,12 @@ export class Hub {
     const room = p.room && this.rooms.get(p.room);
     const out = { type: 'welcome', pid: p.pid, short: p.short, name: p.name, serverTime: Date.now(), turnMs: TURN_MS, games: this.publicGames() };
     if (issued) out.token = this.tokenFor(p.pid);
+    if (account) out.account = account.name;
     out.room = room ? this.snapshot(room) : { type: 'room', code: null };
     const g = room && this.groupOf(room, p.pid);
     if (g && g.state === 'playing' && this.matches.has(g.matchId)) out.match = { mid: g.matchId, game: g.game, url: `/${g.game}/?mp=${g.matchId}` };
     send(ws, out);
+    if (refused) err(ws, 'name_taken', `${name} belongs to an account. Sign in to use it.`, 'name');
     if (room) { this.sendChatHistory(p, room); this.markDirty(room); }
     return ctx;
   }
@@ -115,7 +184,7 @@ export class Hub {
 
   handle(ws, msg) {
     const ctx = ws.ctx;
-    if (!ctx) return;
+    if (!ctx || this.shuttingDown) return;      // what arrives after the last save would be lost: do not act on it
     const p = ctx.player;
     p.lastSeen = Date.now();
     const t = msg.type;
@@ -126,6 +195,8 @@ export class Hub {
       case 'name': {
         const n = sanitizeName(msg.name);
         if (!n) return err(ws, 'bad_request', 'empty name', t);
+        if (ws.session && nameKey(n) !== nameKey(ws.session.name)) return err(ws, 'name_fixed', 'Signed in, you play under the name of your account', t);
+        if (!ws.session && this.accounts?.taken(n)) return err(ws, 'name_taken', `${n} belongs to an account. Sign in to use it.`, t);
         p.name = n;
         const room = this.roomOf(p);
         if (room) this.markDirty(room);
@@ -453,6 +524,7 @@ export class Hub {
     (me ? match.joined : match.spectators).add(p.pid);
     match.lastJoined = Date.now();
     if (me) { match.everJoined.add(p.pid); if (!match.firstJoinAt) match.firstJoinAt = Date.now(); }
+    if (match.waitFor && !match.waitUntil) match.waitUntil = Date.now() + RESUME_WAIT_MS;
     send(p.ws, {
       type: 'match.state', mid: match.id, game: match.game, seed: match.seed, options: match.options, players: match.players,
       you: slot, turn: match.turn, log: match.log, turnMs: match.turnMs, started: match.started, ended: match.ended, result: match.result,
@@ -553,9 +625,13 @@ export class Hub {
         if (match.firstJoinAt && Date.now() - match.firstJoinAt > (this.startWaitMs || match.startWaitMs)) this.startMatch(match); else continue;
       }
       if (!match.joined.size && !match.spectators.size) continue; // clock only runs while somebody watches
+      if (match.waitFor) {        // restored after a restart: the others get a moment to come back
+        if (Date.now() < match.waitUntil && [...match.waitFor].some((pid) => !match.joined.has(pid))) continue;
+        match.waitFor = null;
+      }
       const n = match.turn++;
       const inputs = match.pending; match.pending = [];
-      if (inputs.length) match.log[n] = inputs;
+      if (inputs.length) { match.log[n] = inputs; if (this.state) this.newTurns.push([match.id, n, inputs]); }
       this.matchBroadcast(match, { type: 'turn', n, i: inputs });
     }
   }
@@ -596,9 +672,12 @@ export class Hub {
   }
 
   shutdown() {
+    this.persist();             // first: who is connected now is who the matches wait for
     this.shuttingDown = true;
-    clearInterval(this.turnTimer); clearInterval(this.sweepTimer);
-    for (const p of this.players.values()) if (p.ws) { send(p.ws, { type: 'server.shutdown', reconnectMs: 3000 }); try { p.ws.close(1012, 'restart'); } catch {} }
+    clearInterval(this.turnTimer); clearInterval(this.sweepTimer); clearInterval(this.persistTimer);
+    for (const p of this.players.values()) if (p.ws) { send(p.ws, { type: 'server.shutdown', reconnectMs: 3000, resume: this.resume }); try { p.ws.close(1012, 'restart'); } catch {} }
+    this.state?.close();
+    this.state = null;
   }
 }
 

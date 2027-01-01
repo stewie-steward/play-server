@@ -12,6 +12,7 @@ services:
     environment:
       PORT: "8080"
       TRUST_PROXY: "1"            # behind your reverse proxy: use X-Forwarded-For / -Host
+      PERSIST: "1"                # the volume below lasts: switches on accounts and keeps matches over updates
       # ALLOWED_ORIGINS: "https://play.example.com"   # only if the proxy does not pass the Host header
       # REFRESH_HOURS: "6"        # re-fetch the game repos every N hours (0 = only at start)
       # GITHUB_TOKEN: "..."       # only needed for private game repos
@@ -19,7 +20,7 @@ services:
       - source: games
         target: /config/games.json
     volumes:
-      - play_data:/data           # cached game copies (last good version) and the identity secret
+      - play_data:/data           # game copies, identity secret, running matches, accounts. Local disk, not a NAS share
     deploy:
       replicas: 1                 # rooms live in memory: exactly one replica
       update_config:

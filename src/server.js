@@ -10,6 +10,10 @@ import { Hub } from './hub.js';
 import { serveFile, notFound } from './static.js';
 import { spawn } from 'node:child_process';
 import { intEnv, log } from './util.js';
+import { StateStore } from './state.js';
+import { openDb } from './db.js';
+import { Accounts } from './accounts.js';
+import { Api } from './api.js';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
@@ -39,18 +43,29 @@ export async function start(o = {}) {
     appDir: APP_DIR,
     archiveUrl: o.archiveUrl ?? process.env.GAME_ARCHIVE_URL, token: o.githubToken ?? process.env.GITHUB_TOKEN,
   };
-  const store = new GameStore({ ...source, cacheDir: path.join(dataDir, 'games') });
+  // PERSIST=1 says: DATA_DIR is a volume that lasts. Only then are matches announced to go on after a restart (and accounts offered).
+  const persist = o.persist ?? process.env.PERSIST === '1';
+  let hub = null;
+  const store = new GameStore({ ...source, cacheDir: path.join(dataDir, 'games'), hold: (id) => !!hub?.isPlaying(id) });
   // the game library is fetched like a game, into its own cache; the hub works without it
   const library = librarySource(o.library ?? process.env.GAME_LIBRARY);
   const libraryStore = new GameStore({ ...source, cacheDir: path.join(dataDir, 'library') });
   const fallback = path.join(APP_DIR, 'games.default.json');
-  const reloadGames = async () => {
+  const reloadGames = async (opts) => {
     const { file, games } = loadGames(gamesFile, fallback);
     log(`games config: ${file} (${games.filter((g) => g.enabled).map((g) => g.id).join(', ') || 'none enabled'})`);
-    await Promise.all([store.sync(games), libraryStore.sync(library ? [library] : [])]);
+    await Promise.all([store.sync(games, opts), libraryStore.sync(library ? [library] : [], opts)]);
   };
-  await reloadGames();
-  const hub = new Hub({ secret, store });
+  // accounts, leaderboard and savegames need a data folder that lasts
+  let db = null, accounts = null;
+  if (persist && (o.accounts ?? process.env.ACCOUNTS !== '0')) {
+    try { db = await openDb(dataDir); accounts = new Accounts(db); }
+    catch (e) { log('accounts are off, the data folder cannot be used:', e.message); }
+  }
+  hub = new Hub({ secret, store, state: await StateStore.open(dataDir), resume: persist, accounts });
+  await reloadGames({ background: true });
+  const updater = setInterval(() => { try { store.applyPending(); } catch (e) { log('update failed', e.message); } }, 5000);
+  updater.unref();
 
   const publicDir = path.join(APP_DIR, 'public');
   // determinism spike: the reference run happens in a child process (a few seconds of CPU, must not stall live matches)
@@ -81,11 +96,21 @@ export async function start(o = {}) {
     return true;
   };
 
+  const originOk = (req) => {
+    const origin = req.headers.origin;
+    let oh = '';
+    try { oh = new URL(origin).host.toLowerCase(); } catch {}
+    return oh === hostOf(req) || extraOrigins.includes(String(origin).toLowerCase()) || extraOrigins.includes(oh);
+  };
+  const api = new Api({ accounts, originOk, hostOf, clientIp });
+
   const server = http.createServer((req, res) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); return res.end(); }
     let url;
     try { url = new URL(req.url, 'http://x'); } catch { return notFound(res); }
     const pathname = url.pathname;
+    if (api.handles(pathname)) return api.handle(req, res, url);
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); return res.end(); }
+    if (pathname === '/account' || pathname === '/link') return serveFile(req, res, publicDir, '/account.html');
     if (pathname === '/spike') { res.writeHead(301, { location: '/spike/' }); return res.end(); }
     if (pathname === '/health') return json(res, 200, { ok: true, version: VERSION, uptime: Math.round(process.uptime()), ...hub.stats() });
     if (pathname === '/api/games') {
@@ -126,17 +151,16 @@ export async function start(o = {}) {
     if (hub.shuttingDown) return deny(503, 'Service Unavailable');
     if (new URL(req.url, 'http://x').pathname !== '/ws') return deny(404, 'Not Found');
     const origin = req.headers.origin;
-    if (origin) {
-      let oh = '';
-      try { oh = new URL(origin).host.toLowerCase(); } catch {}
-      if (oh !== hostOf(req) && !extraOrigins.includes(origin.toLowerCase()) && !extraOrigins.includes(oh)) return deny(403, 'Forbidden');
-    }
+    if (origin && !originOk(req)) return deny(403, 'Forbidden');
+    // the cookie only counts for a page of this server
+    const session = accounts?.session(accounts.tokenOf(req, !!origin));
     const ip = clientIp(req);
     if ((perIp.get(ip) || 0) >= maxPerIp) return deny(429, 'Too Many Requests');
     wss.handleUpgrade(req, socket, head, (ws) => {
       perIp.set(ip, (perIp.get(ip) || 0) + 1);
       ws.on('close', () => { const n = (perIp.get(ip) || 1) - 1; if (n) perIp.set(ip, n); else perIp.delete(ip); hub.detach(ws); });
       ws.on('error', () => {});
+      ws.session = session || null;
       ws.isAlive = true;
       ws.on('pong', () => { ws.isAlive = true; });
       const helloTimer = setTimeout(() => { if (!ws.ctx) ws.close(4001, 'hello timeout'); }, 10000);
@@ -176,9 +200,11 @@ export async function start(o = {}) {
 
   const close = async () => {
     hub.shutdown();
-    clearInterval(pinger); if (refresher) clearInterval(refresher);
+    clearInterval(pinger); clearInterval(updater); if (refresher) clearInterval(refresher);
     await new Promise((r) => setTimeout(r, 150)); // let the shutdown frames out
     for (const ws of wss.clients) ws.terminate();
+    accounts?.close();
+    db?.close();
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
   };
