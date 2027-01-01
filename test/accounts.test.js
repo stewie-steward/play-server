@@ -55,6 +55,8 @@ test('sign in by code; removing a passkey signs out everything that came from it
     await phone.create('Anna');
     const l = await tv.call('/api/account/link/start', {});
     const held = tv.call('/api/account/link/wait', { secret: l.secret });
+    assert.ok(l.url.endsWith('/link?c=' + l.code));
+    assert.ok(l.qr.length >= 21 && l.qr.every((row) => row.length === l.qr.length && /^[01]+$/.test(row)));
     assert.equal((await tv.call('/api/account/link/approve', { code: l.code })).status, 401);
     assert.ok((await phone.call('/api/account/link/info', { code: l.code })).device);
     assert.equal((await phone.call('/api/account/link/approve', { code: l.code })).status, 200);

@@ -75,7 +75,7 @@
 <body>
 <header>
   <a class="brand" href="#/">Play Hub</a>
-  <nav><a id="nHub" href="#/">Hub</a><a id="nGames" href="#/games" hidden>Games</a><a id="nVisuals" href="#/visuals" hidden>Visuals</a><a id="nAccount" href="/account" hidden>Sign in</a></nav>
+  <nav><a id="nHub" href="#/">Hub</a><a id="nGames" href="#/games" hidden>Games</a><a id="nVisuals" href="#/visuals" hidden>Visuals</a><a id="nScores" href="/leaderboard" hidden>Scores</a><a id="nAccount" href="/account" hidden>Sign in</a></nav>
 </header>
 <main id="hub">
   <div class="card row">
@@ -133,6 +133,7 @@ var LIBRARY = { main: document.getElementById('libmain'), base: '/library/', she
     if (!me.enabled) return;
     var a = $('nAccount');
     a.hidden = false;
+    $('nScores').hidden = false;
     if (me.account) { a.textContent = me.account.name; nameEl.readOnly = true; nameEl.title = 'The name of your account'; }
   });
   nameEl.addEventListener('change', function () { var v = nameEl.value.trim(); if (v) mp.setName(v); });

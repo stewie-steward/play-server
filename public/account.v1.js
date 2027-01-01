@@ -296,6 +296,18 @@
       }).catch(function () { list.textContent = ''; list.appendChild(el('div', 'none', 'The shared leaderboard cannot be reached')); });
     }
 
+    var asked = /[?&]replay=(\d+)/.exec(location.search), wanted = asked && asked[1];
+    /** `?replay=<id>`: the link of the hub's leaderboard. */
+    function watchAsked() {
+      if (!wanted || !cfg.watch) return;
+      var id = wanted; wanted = null;
+      try { history.replaceState(null, '', location.pathname); } catch (e) {}
+      api('/api/scores/' + cfg.id + '/' + id + '/replay').then(function (x) {
+        if (cfg.canWatchVersion && !cfg.canWatchVersion(x.version)) { cfg.toast('This replay is from another version of the game'); return; }
+        cfg.watch(x.replay);
+      }).catch(function (e) { cfg.toast(e.message); });
+    }
+
     var handle = {
       /** Leaderboard screen: this device, or everyone. */
       board: function (box, local) {
@@ -349,6 +361,7 @@
 
     handle.ready = A.me().then(function (r) {
       enabled = !!r.enabled; me = r.account || null;
+      if (enabled) setTimeout(watchAsked, 300);
       if (!me) return handle;
       setInterval(function () { push(false); }, 4000);
       document.addEventListener('visibilitychange', function () { if (document.hidden) push(true); else if (cfg.idle()) sync(); });

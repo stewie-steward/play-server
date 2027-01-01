@@ -44,7 +44,7 @@ export function validateGames(raw) {
   for (const g of list) {
     if (!g || typeof g !== 'object') throw new Error('games.json: entry is not an object');
     if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(g.id || '')) throw new Error(`games.json: bad id ${JSON.stringify(g.id)} (a-z, 0-9, -)`);
-    if (['api', 'health', 'ws', 'vendor', 'admin', 'library', 'account', 'link', 'spike', 'data'].includes(g.id)) throw new Error(`games.json: id "${g.id}" is reserved`);
+    if (['api', 'health', 'ws', 'vendor', 'admin', 'library', 'account', 'link', 'leaderboard', 'spike', 'data'].includes(g.id)) throw new Error(`games.json: id "${g.id}" is reserved`);
     if (seen.has(g.id)) throw new Error(`games.json: duplicate id ${g.id}`);
     seen.add(g.id);
     const mode = g.mode || 'versus';

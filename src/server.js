@@ -114,6 +114,7 @@ export async function start(o = {}) {
     if (api.handles(pathname)) return api.handle(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); return res.end(); }
     if (pathname === '/account' || pathname === '/link') return serveFile(req, res, publicDir, '/account.html');
+    if (pathname === '/leaderboard') return serveFile(req, res, publicDir, '/leaderboard.html');
     if (pathname === '/spike') { res.writeHead(301, { location: '/spike/' }); return res.end(); }
     if (pathname === '/health') return json(res, 200, { ok: true, version: VERSION, uptime: Math.round(process.uptime()), ...hub.stats() });
     if (pathname === '/api/games') {

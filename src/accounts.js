@@ -1,5 +1,6 @@
 // Accounts with passkeys: no password, no email. A login (session) does not expire; every signed-in session can remove
 // passkeys, and with a passkey go the logins that came from it.
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {
   generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse,
@@ -25,6 +26,16 @@ const normCode20 = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, ''
 const label = (s, fallback = 'Unknown device') => String(s || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 40) || fallback;
 
 /** A few words for the list of devices, from the browser's user agent. */
+// the vendored QR library of the account page (plain script, no exports for ES modules)
+const qrcode = new Function(fs.readFileSync(new URL('../public/vendor/qrcode.js', import.meta.url), 'utf8') + '\nreturn qrcode;')();
+/** A QR code as rows of 0 and 1. */
+function qrRows(text) {
+  const q = qrcode(0, 'M');
+  q.addData(text); q.make();
+  const n = q.getModuleCount();
+  return Array.from({ length: n }, (_, r) => Array.from({ length: n }, (_, c) => (q.isDark(r, c) ? '1' : '0')).join(''));
+}
+
 export function deviceLabel(ua) {
   ua = String(ua || '');
   const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows'
@@ -257,7 +268,9 @@ export class Accounts {
     let code; do { code = randomCode(6); } while (this.links.has(code));
     const key = secret();
     this.links.set(code, { at: Date.now(), secret: sha(key), device: label(body.device, ctx.device), grant: null, waiting: null });
-    return { code, secret: key, ttl: LINK_MS / 1000 };
+    // the address to confirm on, also as a QR code for programs that cannot draw one themselves
+    const url = `${ctx.base}/link?c=${code}`;
+    return { code, secret: key, ttl: LINK_MS / 1000, url, qr: qrRows(url) };
   }
 
   findLink(ctx, code) {

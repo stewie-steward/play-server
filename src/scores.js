@@ -15,7 +15,7 @@ export const SCORED = {
   'conquering-settlers': { checked: true, filters: ['difficulty', 'size'] },
   'card-skirmish': { checked: true, filters: ['difficulty', 'deck'] },
   'cool-smash': { filters: ['game', 'difficulty', 'speed'] },
-  'continuous-steel': { filters: ['start'] },
+  'continuous-steel': { filters: ['start', 'difficulty'] },
   'clashing-shadows': { filters: ['army', 'difficulty'] },
   'consuming-shadows': { filters: ['hero'] },
 };

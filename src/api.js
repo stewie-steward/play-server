@@ -82,7 +82,7 @@ export class Api {
     const host = this.o.hostOf(req);
     const origin = String(req.headers.origin || '');
     return {
-      ip: this.o.clientIp(req), origin, rpID: host.replace(/:\d+$/, ''), secure: origin.startsWith('https:') || req.headers['x-forwarded-proto'] === 'https',
+      ip: this.o.clientIp(req), origin, base: (origin.startsWith('https:') || req.headers['x-forwarded-proto'] === 'https' ? 'https://' : 'http://') + host, rpID: host.replace(/:\d+$/, ''), secure: origin.startsWith('https:') || req.headers['x-forwarded-proto'] === 'https',
       device: deviceLabel(req.headers['user-agent']),
     };
   }
