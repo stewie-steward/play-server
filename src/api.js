@@ -3,6 +3,8 @@
 import { sendJson, readBody, HttpError, fail } from './http.js';
 import { deviceLabel } from './accounts.js';
 import { log } from './util.js';
+import { MAX_REPLAY, MAX_BATCH } from './scores.js';
+import { MAX_SAVE } from './saves.js';
 
 const SMALL = 32 * 1024;
 
@@ -44,7 +46,22 @@ export class Api {
     auth('POST /api/account/link/approve', (c) => a.linkApprove(c.ctx, c.session, c.body));
   }
 
-  /** A route with a variable part: `match(path)` returns the parameters or null. */
+  /** Leaderboard and savegames. */
+  data(scores, saves, deviceOf) {
+    const GAME = '([a-z0-9][a-z0-9-]{0,30})', SLOT = '([\\w.-]{1,60})';
+    const re = (s) => new RegExp(`^${s}$`);
+    // lists and replays are for everybody, guests too
+    this.add('GET', re(`/api/scores/${GAME}`), (c) => scores.list(c.params[0], c.url.searchParams, c.session));
+    this.add('GET', re(`/api/scores/${GAME}/(\\d{1,12})/replay`), (c) => scores.replay(c.params[0], c.params[1]));
+    this.add('POST', re(`/api/scores/${GAME}`), (c) => scores.add(c.session, c.params[0], c.body.entries), { auth: true, limit: MAX_BATCH * MAX_REPLAY / 2 });
+    this.add('GET', re(`/api/saves/${GAME}`), (c) => saves.index(c.session, c.params[0]), { auth: true });
+    this.add('GET', re(`/api/saves/${GAME}/${SLOT}`), (c) => saves.read(c.session, c.params[0], c.params[1]), { auth: true });
+    this.add('POST', re(`/api/saves/${GAME}/${SLOT}`), (c) => saves.write(c.session, c.params[0], c.params[1], { ...c.body, device: deviceOf(c) }), { auth: true, limit: MAX_SAVE * 2 });
+    // "delete save data" of a game: the savegames and the player's scores
+    this.add('POST', re(`/api/saves/${GAME}`), (c) => { if (c.body.wipe === true) { saves.wipe(c.session, c.params[0]); scores.wipe(c.session, c.params[0]); } return { ok: true }; }, { auth: true });
+  }
+
+  /** A route with a variable part. */
   add(method, pattern, fn, { auth = false, limit = SMALL } = {}) {
     (this.patterns ||= []).push({ method, pattern, fn, auth, limit });
   }

@@ -14,6 +14,8 @@ import { StateStore } from './state.js';
 import { openDb } from './db.js';
 import { Accounts } from './accounts.js';
 import { Api } from './api.js';
+import { Scores } from './scores.js';
+import { Saves } from './saves.js';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
@@ -103,6 +105,7 @@ export async function start(o = {}) {
     return oh === hostOf(req) || extraOrigins.includes(String(origin).toLowerCase()) || extraOrigins.includes(oh);
   };
   const api = new Api({ accounts, originOk, hostOf, clientIp });
+  if (accounts) api.data(new Scores(db, store), new Saves(db), (c) => c.body.device || c.session.label || c.ctx.device);
 
   const server = http.createServer((req, res) => {
     let url;

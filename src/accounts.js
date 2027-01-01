@@ -76,7 +76,7 @@ export class Accounts {
   /** The session and account of a token, or null. */
   session(token) {
     if (!token) return null;
-    const s = this.db.get('SELECT s.hash, s.id, s.passkey, s.account, s.used, a.name FROM sessions s JOIN accounts a ON a.id = s.account WHERE s.hash = ?', sha(token));
+    const s = this.db.get('SELECT s.hash, s.id, s.passkey, s.account, s.used, s.label, a.name FROM sessions s JOIN accounts a ON a.id = s.account WHERE s.hash = ?', sha(token));
     if (!s) return null;
     if (Date.now() - s.used > 60_000) this.db.run('UPDATE sessions SET used = ? WHERE hash = ?', Date.now(), s.hash);
     return s;
