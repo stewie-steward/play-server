@@ -84,12 +84,19 @@ export class Scores {
       const detail = {};
       for (const [k, v] of Object.entries(e.detail || {}).slice(0, 8)) if (/^\w{1,16}$/.test(k) && (typeof v === 'boolean' || int(v) !== null || word(v) !== null)) detail[k] = v;
       const replay = typeof e.replay === 'string' && e.replay.length <= MAX_REPLAY && e.replay ? e.replay : null;
-      // the same game sent twice (two uploads of one device) is one entry
-      const uniq = crypto.createHash('sha256').update(JSON.stringify([s.account, score, version, filters, String(e.at || ''), replay])).digest('hex');
+      // the same game sent twice (two uploads of one device) is one entry; a run that grows (`run`) stays one entry too
+      const run = word(e.run);
+      const uniq = crypto.createHash('sha256').update(JSON.stringify(run !== null ? [s.account, 'run', run, version] : [s.account, score, version, filters, String(e.at || ''), replay])).digest('hex');
       row = { score, version, filters, detail, uniq, checked: 0, replay };
     }
-    const old = this.db.get('SELECT id, account FROM scores WHERE game = ? AND uniq = ?', game, row.uniq);
-    if (old) return old.account === s.account ? { ok: true, id: old.id, score: row.score, known: true } : { error: 'This game is already on the leaderboard' };
+    const old = this.db.get('SELECT id, account, score FROM scores WHERE game = ? AND uniq = ?', game, row.uniq);
+    if (old) {
+      if (old.account !== s.account) return { error: 'This game is already on the leaderboard' };
+      if (!row.checked && row.score > old.score) {
+        this.db.run('UPDATE scores SET score = ?, filters = ?, detail = ?, replay = ? WHERE id = ?', row.score, JSON.stringify(row.filters), JSON.stringify(row.detail), row.replay, old.id);
+      }
+      return { ok: true, id: old.id, score: row.score, known: true };
+    }
     if (usedBy(this.db, s.account) + (row.replay?.length || 0) > ACCOUNT_QUOTA) return { error: 'Your storage on the server is full' };
     const at = int(e.at, Date.now() + 86400_000) || Date.now();
     const { lastInsertRowid } = this.db.run('INSERT INTO scores (game, account, score, version, filters, checked, replay, uniq, detail, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',

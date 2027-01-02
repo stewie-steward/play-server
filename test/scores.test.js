@@ -62,6 +62,21 @@ test('games that cannot be replayed are listed as not checked', async () => {
   } finally { await app.close(); }
 });
 
+test('a run that grows stays one entry', async () => {
+  const app = await withGame();
+  try {
+    const a = new Device(app);
+    await a.create('Anna');
+    const entry = { score: 12, version: 2, filters: { hero: 'yumi', secret: 'x' }, detail: { t: 30 }, at: 1000 };
+    const run = (score) => ({ score, version: 4, filters: { hero: 'Samurai' }, detail: {}, at: score, run: '77' });
+    await a.call('/api/scores/consuming-shadows', { entries: [run(100)] });
+    await a.call('/api/scores/consuming-shadows', { entries: [run(300)] });
+    await a.call('/api/scores/consuming-shadows', { entries: [run(200)] });
+    const list = await a.call('/api/scores/consuming-shadows?all=1');
+    assert.deepEqual(list.entries.map((e) => e.score), [300]);
+  } finally { await app.close(); }
+});
+
 test('saves: revisions, conflicts, newer versions, deletion, and one account cannot see another', async () => {
   const app = await withGame();
   try {
