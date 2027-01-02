@@ -32,7 +32,7 @@ export class Saves {
   }
 
   /** `data` null deletes (kept as an empty revision, so that other devices learn about it). */
-  write(s, game, slot, { data, base, version, device }) {
+  write(s, game, slot, { data, base, version, device, at }) {
     this.check(game, slot);
     if (data !== null && typeof data !== 'string') fail(400, 'bad_request', 'data must be text');
     const size = data === null ? 0 : Buffer.byteLength(data);
@@ -44,7 +44,8 @@ export class Saves {
       if ((old?.rev || 0) !== (Number(base) || 0)) fail(409, 'conflict', 'The save was changed on another device', old ? this.meta(old) : { rev: 0 });
       if (!old && this.db.get('SELECT COUNT(*) AS n FROM saves WHERE account = ? AND game = ?', s.account, game).n >= MAX_SLOTS) fail(400, 'too_many', 'Too many saves');
       if (size > (old?.size || 0) && usedBy(this.db, s.account) - (old?.size || 0) + size > ACCOUNT_QUOTA) fail(413, 'full', 'Your storage on the server is full');
-      const rev = (old?.rev || 0) + 1, now = Date.now();
+      // `at`: when the game made this save (it may go up much later)
+      const rev = (old?.rev || 0) + 1, now = Number.isSafeInteger(at) && at > 0 && at < Date.now() ? at : Date.now();
       this.db.run(`INSERT INTO saves (account, game, slot, rev, version, data, size, device, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (account, game, slot) DO UPDATE SET rev = excluded.rev, version = excluded.version, data = excluded.data, size = excluded.size, device = excluded.device, updated = excluded.updated`,
         s.account, game, slot, rev, v, data, size, String(device || '').slice(0, 40), now);

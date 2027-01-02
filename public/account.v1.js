@@ -116,7 +116,7 @@
   A.merge = { boards: mergeBoards };
 
   A.game = function (cfg) {
-    var STATE = 'play.sync.' + cfg.id, CLAIM = 'play.claim.' + cfg.id, me = null, enabled = false, busy = null, lastPush = {}, held = {}, outdated = false;
+    var STATE = 'play.sync.' + cfg.id, CLAIM = 'play.claim.' + cfg.id, me = null, enabled = false, busy = null, lastPush = {}, held = {}, outdated = false, reloading = false;
     var slots = [];                                   // [key, merge function or null]
     if (cfg.save) slots.push([cfg.save, null]);
     if (cfg.board) slots.push([cfg.board, mergeBoards]);
@@ -180,6 +180,7 @@
     function take(apply) {
       if (!apply.length || !cfg.idle()) return;       // somebody is playing: the next start takes care of it
       try { sessionStorage.setItem('play.pending', JSON.stringify(apply.map(function (a) { return { key: a.key, data: a.data, state: STATE, account: me.name, rev: a.rev, hash: hashOf(a.server) }; }))); } catch (e) { return; }
+      reloading = true;
       location.reload();
     }
 
@@ -299,7 +300,7 @@
     var asked = /[?&]replay=(\d+)/.exec(location.search), wanted = asked && asked[1];
     /** `?replay=<id>`: the link of the hub's leaderboard. */
     function watchAsked() {
-      if (!wanted || !cfg.watch) return;
+      if (!wanted || !cfg.watch || reloading) return;      // a reload keeps the address, the next start watches
       var id = wanted; wanted = null;
       try { history.replaceState(null, '', location.pathname); } catch (e) {}
       api('/api/scores/' + cfg.id + '/' + id + '/replay').then(function (x) {
@@ -361,11 +362,11 @@
 
     handle.ready = A.me().then(function (r) {
       enabled = !!r.enabled; me = r.account || null;
-      if (enabled) setTimeout(watchAsked, 300);
+      // a signed-in player first gets the savegames of other devices: that may load the page again
+      if (enabled) setTimeout(function () { sync().then(function () { if (me) setTimeout(watchAsked, 100); else watchAsked(); }); }, 100);
       if (!me) return handle;
       setInterval(function () { push(false); }, 4000);
       document.addEventListener('visibilitychange', function () { if (document.hidden) push(true); else if (cfg.idle()) sync(); });
-      setTimeout(sync, 0);
       return handle;
     });
     return handle;
